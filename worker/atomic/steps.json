@@ -1,0 +1,304 @@
+{
+  "platform": "baijiahao",
+  "task_name": "百家号原子测试台",
+  "note": "执行器默认生成随机任务空间名；同一次流程将该名称传给后续原子步骤，以复用同一空间。",
+  "steps": [
+    {
+      "id": "a1_open_task_space",
+      "group": "A 浏览器准备",
+      "name": "打开任务空间",
+      "detail": "useOrCreateTaskSpace · 本次流程随机 ID 并绑定后续步骤",
+      "risk": "read",
+      "file": "a1_open_task_space.js"
+    },
+    {
+      "id": "a2_open_publish_page",
+      "group": "A 浏览器准备",
+      "name": "打开发布页",
+      "detail": "openOrReuseTab · builder/rc/edit?type=news",
+      "risk": "read",
+      "file": "a2_open_publish_page.js"
+    },
+    {
+      "id": "a3_check_login",
+      "group": "A 浏览器准备",
+      "name": "检查登录状态",
+      "detail": "pageInfo · URL 命中 passport/login 则停机交人工",
+      "risk": "read",
+      "file": "a3_check_login.js"
+    },
+    {
+      "id": "a4_wait_editor_frame",
+      "group": "A 浏览器准备",
+      "name": "等待编辑器框架",
+      "detail": "waitForElement #ueditor_0",
+      "risk": "read",
+      "file": "a4_wait_editor_frame.js"
+    },
+    {
+      "id": "a5_checkpoint_editor_ready",
+      "group": "A 浏览器准备",
+      "name": "确认编辑器就绪",
+      "detail": "checkpoint editor_ready · 读 html / imgs / 按钮 / 字数",
+      "risk": "read",
+      "file": "a5_checkpoint_editor_ready.js"
+    },
+    {
+      "id": "b1_locate_title",
+      "group": "B 标题",
+      "name": "定位标题输入框",
+      "detail": "waitForElement Lexical contenteditable",
+      "risk": "read",
+      "file": "b1_locate_title.js"
+    },
+    {
+      "id": "b2_focus_title",
+      "group": "B 标题",
+      "name": "聚焦标题输入框",
+      "detail": "click 标题框",
+      "risk": "prepare",
+      "file": "b2_focus_title.js"
+    },
+    {
+      "id": "b3_clear_title",
+      "group": "B 标题",
+      "name": "清空标题",
+      "detail": "pressKey End + 128 × Backspace",
+      "risk": "prepare",
+      "file": "b3_clear_title.js"
+    },
+    {
+      "id": "b4_fill_title",
+      "group": "B 标题",
+      "name": "输入标题",
+      "detail": "typeText(A.title)",
+      "risk": "prepare",
+      "file": "b4_fill_title.js"
+    },
+    {
+      "id": "b5_read_title",
+      "group": "B 标题",
+      "name": "读取标题",
+      "detail": "读 innerText.trim() 并打印实际值",
+      "risk": "read",
+      "file": "b5_read_title.js"
+    },
+    {
+      "id": "b6_verify_title",
+      "group": "B 标题",
+      "name": "校验标题",
+      "detail": "与 A.title 比对 · 当前失败点 title content mismatch",
+      "risk": "read",
+      "file": "b6_verify_title.js"
+    },
+    {
+      "id": "c1_clear_body",
+      "group": "C 正文",
+      "name": "清空正文",
+      "detail": "editor.setContent('')",
+      "risk": "prepare",
+      "file": "c1_clear_body.js"
+    },
+    {
+      "id": "c2_insert_text_1",
+      "group": "C 正文",
+      "name": "输入文本 1",
+      "detail": "insertHTML 段落 1",
+      "risk": "prepare",
+      "file": "c2_insert_text_1.js"
+    },
+    {
+      "id": "c3_upload_image_1",
+      "group": "C 正文",
+      "name": "上传图片 1（现场图）",
+      "detail": "insertimage → media 输入 → 等 imgs ≥ 1",
+      "risk": "prepare",
+      "file": "c3_upload_image_1.js"
+    },
+    {
+      "id": "c4_upload_image_2",
+      "group": "C 正文",
+      "name": "上传图片 2（联系方式图）",
+      "detail": "等 imgs ≥ 2 · 封面不选这张",
+      "risk": "prepare",
+      "file": "c4_upload_image_2.js"
+    },
+    {
+      "id": "c5_insert_text_2",
+      "group": "C 正文",
+      "name": "输入文本 2",
+      "detail": "insertHTML 段落 2",
+      "risk": "prepare",
+      "file": "c5_insert_text_2.js"
+    },
+    {
+      "id": "c6_upload_image_3",
+      "group": "C 正文",
+      "name": "上传图片 3（现场图）",
+      "detail": "等 imgs ≥ 3",
+      "risk": "prepare",
+      "file": "c6_upload_image_3.js"
+    },
+    {
+      "id": "c7_insert_text_3",
+      "group": "C 正文",
+      "name": "输入文本 3",
+      "detail": "insertHTML 段落 3",
+      "risk": "prepare",
+      "file": "c7_insert_text_3.js"
+    },
+    {
+      "id": "c8_upload_image_4",
+      "group": "C 正文",
+      "name": "上传图片 4（现场图）",
+      "detail": "等 imgs ≥ 4",
+      "risk": "prepare",
+      "file": "c8_upload_image_4.js"
+    },
+    {
+      "id": "c9_insert_text_4",
+      "group": "C 正文",
+      "name": "输入文本 4",
+      "detail": "insertHTML 段落 4",
+      "risk": "prepare",
+      "file": "c9_insert_text_4.js"
+    },
+    {
+      "id": "c10_verify_body",
+      "group": "C 正文",
+      "name": "校验正文图片数",
+      "detail": "checkpoint body_ready · 必须恰好 4 张",
+      "risk": "read",
+      "file": "c10_verify_body.js"
+    },
+    {
+      "id": "d1_off_auto_video",
+      "group": "D 创作选项",
+      "name": "关闭 自动生成视频",
+      "detail": "toggleOptionOff",
+      "risk": "prepare",
+      "file": "d1_off_auto_video.js"
+    },
+    {
+      "id": "d3_off_ai_content",
+      "group": "D 创作选项",
+      "name": "关闭 采用AI生成内容",
+      "detail": "toggleOptionOff",
+      "risk": "prepare",
+      "file": "d3_off_ai_content.js"
+    },
+    {
+      "id": "d4_on_news_to_dynamic",
+      "group": "D 创作选项",
+      "name": "开启 图文转动态",
+      "detail": "toggleOptionOn",
+      "risk": "prepare",
+      "file": "d4_on_news_to_dynamic.js"
+    },
+    {
+      "id": "d5_checkpoint_options_ready",
+      "group": "D 创作选项",
+      "name": "确认选项状态",
+      "detail": "checkpoint options_ready",
+      "risk": "read",
+      "file": "d5_checkpoint_options_ready.js"
+    },
+    {
+      "id": "e1_switch_three_cover",
+      "group": "E 三图封面",
+      "name": "切换三图封面模式",
+      "detail": "点击「三图」",
+      "risk": "prepare",
+      "file": "e1_switch_three_cover.js"
+    },
+    {
+      "id": "e2_clear_existing_covers",
+      "group": "E 三图封面",
+      "name": "清空现有封面",
+      "detail": "从最左侧连续点击 3 次删除，每次间隔至少 0.5 秒",
+      "risk": "prepare",
+      "file": "e2_clear_existing_covers.js"
+    },
+    {
+      "id": "e3_open_cover_picker",
+      "group": "E 三图封面",
+      "name": "打开封面选择器",
+      "detail": "打开第一个封面槽，保留平台默认勾选的正文图片 1",
+      "risk": "prepare",
+      "file": "e3_open_cover_picker.js"
+    },
+    {
+      "id": "e4_select_remaining_covers",
+      "group": "E 三图封面",
+      "name": "补选封面图片",
+      "detail": "依次勾选正文图片 3、4",
+      "risk": "prepare",
+      "file": "e4_select_remaining_covers.js"
+    },
+    {
+      "id": "e5_confirm_cover_selection_1",
+      "group": "E 三图封面",
+      "name": "确认封面选择（第 1 次）",
+      "detail": "单独点击一次可见的「确定」，然后等待 7 秒",
+      "risk": "prepare",
+      "file": "e5_confirm_cover_selection_1.js"
+    },
+    {
+      "id": "e5_confirm_cover_selection_2",
+      "group": "E 三图封面",
+      "name": "确认封面选择（第 2 次）",
+      "detail": "单独点击一次可见的「确定」，然后等待 7 秒",
+      "risk": "prepare",
+      "file": "e5_confirm_cover_selection_2.js"
+    },
+    {
+      "id": "e5_confirm_cover_selection_3",
+      "group": "E 三图封面",
+      "name": "确认封面选择（第 3 次）",
+      "detail": "单独点击一次可见的「确定」，然后等待 7 秒",
+      "risk": "prepare",
+      "file": "e5_confirm_cover_selection_3.js"
+    },
+    {
+      "id": "e5_confirm_cover_selection_4",
+      "group": "E 三图封面",
+      "name": "确认封面选择（第 4 次）",
+      "detail": "单独点击一次可见的「确定」，然后等待 7 秒",
+      "risk": "prepare",
+      "file": "e5_confirm_cover_selection_4.js"
+    },
+    {
+      "id": "e6_checkpoint_cover_ready",
+      "group": "E 三图封面",
+      "name": "确认封面就绪",
+      "detail": "checkpoint cover_ready · 用图 1/3/4 三张现场图",
+      "risk": "read",
+      "file": "e6_checkpoint_cover_ready.js"
+    },
+    {
+      "id": "f3_confirm_publish",
+      "group": "F 交付",
+      "name": "确认发布",
+      "detail": "核对最终「发布」按钮并记录状态；测试脚本不代点击",
+      "risk": "read",
+      "file": "f3_confirm_publish.js"
+    },
+    {
+      "id": "f3b_click_publish",
+      "group": "F 交付",
+      "name": "点击确认发布按钮操作",
+      "detail": "点击该步骤即由 atomic_runner.py 传入 --execute-publish 并走真实指针点击最终「发布」；可按用户指令自动识别并完成验证码/拼图过验证",
+      "risk": "publish",
+      "file": "f3b_click_publish.js",
+      "publish_action": true
+    },
+    {
+      "id": "f4_close_task_space",
+      "group": "F 收尾",
+      "name": "自动关闭测试任务空间",
+      "detail": "测试步骤完成后关闭独立任务空间，释放浏览器资源；不点击发布",
+      "risk": "read",
+      "file": "f4_close_task_space.js"
+    }
+  ]
+}

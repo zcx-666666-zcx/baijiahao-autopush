@@ -1,0 +1,104 @@
+services:
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.web
+    ports:
+      - "127.0.0.1:${BAIJIAHAO_PORT:-18761}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 100
+    networks:
+      - public
+      - private
+
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.api
+    env_file:
+      - .env
+    environment:
+      DATA_DIR: /data
+      WORKER_URL: http://worker:8001
+    volumes:
+      - app_data:/data
+    restart: unless-stopped
+    init: true
+    mem_limit: 768m
+    cpus: 1.0
+    pids_limit: 200
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5)"]
+      interval: 30s
+      timeout: 6s
+      retries: 3
+      start_period: 20s
+    networks:
+      - private
+      - egress
+
+  scheduler:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.api
+    command: ["python", "-m", "backend.scheduler"]
+    env_file:
+      - .env
+    environment:
+      DATA_DIR: /data
+    volumes:
+      - app_data:/data
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    init: true
+    mem_limit: 384m
+    cpus: 0.5
+    pids_limit: 100
+    networks:
+      - private
+      - egress
+
+  worker:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.worker
+    env_file:
+      - .env
+    environment:
+      BACKEND_URL: http://api:8000
+      DATA_DIR: /data
+      PROFILE_DIR: /profiles
+      WORKER_PORT: "8001"
+      WORKER_HOST: 0.0.0.0
+    volumes:
+      - app_data:/data
+      - browser_profiles:/profiles
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    init: true
+    shm_size: 256m
+    mem_limit: 1536m
+    cpus: 1.5
+    pids_limit: 256
+    networks:
+      - private
+      - egress
+
+volumes:
+  app_data:
+  browser_profiles:
+
+networks:
+  public:
+  private:
+    internal: true
+  egress:

@@ -1,0 +1,12 @@
+FROM mcr.microsoft.com/playwright:v1.65.2-noble
+
+ENV NODE_ENV=production
+WORKDIR /app
+COPY worker/package*.json ./
+RUN npm ci --omit=dev \
+    && useradd --system --uid 10001 --create-home app \
+    && mkdir -p /data /profiles && chown app:app /data /profiles
+COPY worker/ /app/worker/
+USER app
+EXPOSE 8001
+CMD ["node", "worker/index.mjs"]
