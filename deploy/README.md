@@ -64,6 +64,20 @@ docker compose -f deploy/compose.yaml start api scheduler worker
 
 当前 compose 给 API、前端和浏览器 worker 设置了内存、CPU 与进程数上限，适合单实例验证，不代表可承载的正式并发量。VPS 已有其他网站和数据库，部署前先检查磁盘、内存和 Docker 卷；无 swap 时尤其要避免同时启动多个浏览器 profile。
 
+worker 使用与 Playwright 镜像版本对应的官方 `seccomp.playwright-1.65.2.json`，放行 Chromium 用户命名空间所需调用；该文件是完整 seccomp 配置，并非只包含三条调用的片段。浏览器仍以非 root 用户启动，并启用 `chromiumSandbox: true`。此配置来自 [Playwright v1.65.2](https://github.com/microsoft/playwright/blob/v1.65.2/utils/docker/seccomp_profile.json)，升级镜像时应同步核对官方配置。它放宽了 Docker 默认 seccomp 的部分限制，不能被视为正式多租户隔离。
+
+seccomp 之外的 AppArmor、宿主机内核策略也可能拒绝用户命名空间；若 worker 日志仍出现 `BROWSER_START_FAILURE stage=launch category=sandbox_denied`，应检查宿主机审计日志，确认具体拦截来源。不要为了让浏览器启动而使用 `--no-sandbox`、`seccomp=unconfined`、关闭全局 AppArmor 或授予 `SYS_ADMIN`。
+
+配置更改后，在确认没有接管会话或发布任务正在执行时，仅重建 worker：
+
+```sh
+docker compose -f deploy/compose.yaml config --quiet
+docker compose -f deploy/compose.yaml up -d --no-deps --force-recreate worker
+docker compose -f deploy/compose.yaml logs --tail=100 worker
+```
+
+再通过应用正常打开账号接管并检查画面、登录和关闭状态。保持 `PUBLISH_ENABLED=false`，上述验证不执行发布；成功运行也不代表正式多租户隔离已完成。
+
 `WORKER_TOKEN` 必须是至少 32 字节的随机值。不要把 `.env`、用户素材、Cookies、浏览器 profile、运行日志或 SSH 密钥提交到公开仓库。
 
 ## 当前验证边界

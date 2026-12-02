@@ -69,6 +69,8 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.worker
+    security_opt:
+      - seccomp=./seccomp.playwright-1.65.2.json
     env_file:
       - .env
     environment:
