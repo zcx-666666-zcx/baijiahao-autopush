@@ -661,6 +661,8 @@ async def worker_request(method: str, path: str, payload=None):
                                             headers={"Authorization": "Bearer " + token})
     except httpx.RequestError:
         raise HTTPException(503, "浏览器执行器不可用；请检查任务状态") from None
+    if response.status_code == 410:
+        raise HTTPException(410, "浏览器会话已结束，请重新连接")
     if response.status_code >= 400:
         raise HTTPException(502, "浏览器操作失败，请检查账号状态")
     return response
@@ -699,7 +701,7 @@ async def browser_start(account_id: str, data: BrowserSessionInput | None = None
 async def browser_screenshot(account_id: str, user: User = Depends(current_user), db: Session = Depends(db_session)):
     account = owned(db, Account, account_id, user)
     if not account.active_job_id or not account.active_job_id.startswith("login:"):
-        raise HTTPException(409, "账号没有等待接管的浏览器")
+        raise HTTPException(410, "浏览器会话已结束，请重新连接")
     session_id = account.active_job_id[6:]
     response = await worker_request("GET", f"/sessions/{account.id}/screenshot?user_id={user.id}&session_id={session_id}")
     media_type = response.headers.get("content-type", "").split(";")[0]

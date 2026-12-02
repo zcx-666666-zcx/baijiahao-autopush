@@ -22,11 +22,12 @@ function Modal({ title, subtitle, close, children }: { title: string; subtitle?:
   return <div className="modal-backdrop" onMouseDown={close}><section className="modal" role="dialog" aria-modal="true" aria-label={title} onMouseDown={event => event.stopPropagation()}><div className="modal-head"><div><h2>{title}</h2>{subtitle && <p>{subtitle}</p>}</div><button className="icon-button" onClick={close} aria-label="关闭" title="关闭"><X size={19} /></button></div>{children}</section></div>
 }
 
-function BrowserSession({ account, token, close }: { account: Account; token: string; close: () => void }) {
+function BrowserSession({ account, token, close }: { account: Account; token: string; close: (ended: boolean) => void }) {
   const [image, setImage] = useState('')
   const [text, setText] = useState('')
   const [error, setError] = useState('')
   const [working, setWorking] = useState(false)
+  const [ended, setEnded] = useState(false)
   const pointerStart = useRef<{ x: number; y: number } | null>(null)
   useEffect(() => {
     let stopped = false
@@ -35,6 +36,11 @@ function BrowserSession({ account, token, close }: { account: Account; token: st
     const load = async () => {
       try {
         const response = await fetch(`/api/accounts/${account.id}/browser/screenshot`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' })
+        if (response.status === 410) {
+          setImage(''); setEnded(true); setError('浏览器会话已结束，请关闭窗口并重新发起登录接管。')
+          if (previous) { URL.revokeObjectURL(previous); previous = '' }
+          return
+        }
         if (!response.ok) throw new Error(`浏览器画面获取失败（${response.status}）`)
         const next = URL.createObjectURL(await response.blob())
         if (stopped) { URL.revokeObjectURL(next); return }
@@ -56,7 +62,7 @@ function BrowserSession({ account, token, close }: { account: Account; token: st
   }
   const pointerDown = (event: PointerEvent<HTMLImageElement>) => { if (working) return; pointerStart.current = position(event); event.currentTarget.setPointerCapture(event.pointerId) }
   const pointerUp = (event: PointerEvent<HTMLImageElement>) => { const start = pointerStart.current; pointerStart.current = null; if (!start || working) return; const end = position(event); if (Math.hypot(start.x - end.x, start.y - end.y) < 5) void action({ action: 'click', ...start }); else void action({ action: 'drag', ...start, endX: end.x, endY: end.y }) }
-  return <Modal title={`登录百家号：${account.label}`} subtitle="登录完成后，点击完成接管。" close={close}><div className="browser-session">{error && <div className="alert"><CircleAlert size={17} />{error}</div>}<div className="browser-frame">{image ? <img src={image} onPointerDown={pointerDown} onPointerUp={pointerUp} onPointerCancel={() => { pointerStart.current = null }} draggable={false} alt="云端浏览器当前画面" /> : <span>正在连接浏览器…</span>}</div><form className="browser-input" onSubmit={event => { event.preventDefault(); if (text) { void action({ action: 'text', text }); setText('') } }}><input value={text} onChange={event => setText(event.target.value)} placeholder="向当前焦点输入文字" /><button className="button secondary" disabled={working}>输入</button></form><div className="browser-controls"><button className="button secondary" disabled={working} onClick={() => void action({ action: 'key', key: 'Enter' })}>回车</button><button className="button secondary" disabled={working} onClick={() => void action({ action: 'key', key: 'Backspace' })}>退格</button><button className="button secondary" disabled={working} onClick={() => void action({ action: 'scroll', deltaY: -450 })}>向上</button><button className="button secondary" disabled={working} onClick={() => void action({ action: 'scroll', deltaY: 450 })}>向下</button><button className="button primary browser-finish" disabled={working} onClick={close}>完成接管</button></div></div></Modal>
+  return <Modal title={`登录百家号：${account.label}`} subtitle="登录完成后，点击完成接管。" close={() => close(ended)}><div className="browser-session">{error && <div className="alert"><CircleAlert size={17} />{error}</div>}<div className="browser-frame">{image ? <img src={image} onPointerDown={pointerDown} onPointerUp={pointerUp} onPointerCancel={() => { pointerStart.current = null }} draggable={false} alt="云端浏览器当前画面" /> : <span>{ended ? '会话已结束' : '正在连接浏览器…'}</span>}</div><form className="browser-input" onSubmit={event => { event.preventDefault(); if (text) { void action({ action: 'text', text }); setText('') } }}><input value={text} disabled={ended} onChange={event => setText(event.target.value)} placeholder="向当前焦点输入文字" /><button className="button secondary" disabled={working || ended}>输入</button></form><div className="browser-controls"><button className="button secondary" disabled={working || ended} onClick={() => void action({ action: 'key', key: 'Enter' })}>回车</button><button className="button secondary" disabled={working || ended} onClick={() => void action({ action: 'key', key: 'Backspace' })}>退格</button><button className="button secondary" disabled={working || ended} onClick={() => void action({ action: 'scroll', deltaY: -450 })}>向上</button><button className="button secondary" disabled={working || ended} onClick={() => void action({ action: 'scroll', deltaY: 450 })}>向下</button><button className="button primary browser-finish" disabled={working} onClick={() => close(ended)}>{ended ? '关闭窗口' : '完成接管'}</button></div></div></Modal>
 }
 
 function Auth({ onSession }: { onSession: (session: Session) => void }) {
@@ -129,7 +135,7 @@ export default function App() {
   const generateArticle = (event: FormEvent) => { event.preventDefault(); void run(async () => { const model = modelName ? { model: modelName } : undefined; const result = await request<{ title: string; body: string; warnings?: string[] }>('/generation', token, { method: 'POST', body: body({ topic, facts, style, model }) }); setEditingId(null); setEditor({ title: result.title, body: result.body, facts, asset_ids: [] }); setWarnings(result.warnings || []); setGenerate(false); setPage('articles') }, '已生成草稿，请检查内容后保存') }
   const approveArticle = (article: Article) => { if (!window.confirm('确认已检查文章事实、内容及所选图片，可以安排发布？')) return; void run(async () => { await request(`/articles/${article.id}/approve`, token, { method: 'POST' }) }, '文章已审校') }
   const startBrowser = (account: Account) => { void run(async () => { await request(`/accounts/${account.id}/browser/start`, token, { method: 'POST' }); setBrowserAccount(account) }) }
-  const finishBrowser = () => { if (!browserAccount) return; const account = browserAccount; setBrowserAccount(null); void run(async () => { await request(`/accounts/${account.id}/browser/finish`, token, { method: 'POST' }) }, '已结束浏览器接管') }
+  const finishBrowser = (ended: boolean) => { if (!browserAccount) return; const account = browserAccount; setBrowserAccount(null); if (ended) { void refresh(); return } void run(async () => { await request(`/accounts/${account.id}/browser/finish`, token, { method: 'POST' }) }, '已结束浏览器接管') }
   const logout = () => { void request('/auth/logout', token, { method: 'POST' }).catch(() => undefined); sessionStorage.removeItem('bjh_token'); setToken(''); setUser(null); setArticles([]); setAssets([]); setAccounts([]); setJobs([]) }
   if (!token) return <Auth onSession={session => { sessionStorage.setItem('bjh_token', session.access_token); setToken(session.access_token); setUser(session.user) }} />
 
