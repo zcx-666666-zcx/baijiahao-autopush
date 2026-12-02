@@ -33,6 +33,21 @@ function authorized(req) {
   return provided.length === expected.length && timingSafeEqual(provided, expected);
 }
 
+function browserFailure(stage, error) {
+  const message = String(error?.message || '');
+  const category = /no usable sandbox|user namespace|new namespace|operation not permitted/i.test(message) ? 'sandbox_denied'
+    : /executable doesn't exist|failed to launch.*executable|enoent/i.test(message) ? 'browser_unavailable'
+    : /eacces|permission denied/i.test(message) ? 'permission_denied'
+    : /enospc|no space left/i.test(message) ? 'storage_full'
+    : /enomem|out of memory/i.test(message) ? 'resource_exhausted'
+    : /err_name_not_resolved|err_dns/i.test(message) ? 'dns_failure'
+    : /err_connection|err_internet_disconnected|err_proxy/i.test(message) ? 'network_failure'
+    : /timeout/i.test(message) ? 'timeout'
+    : /target page.*closed|browser.*closed/i.test(message) ? 'browser_closed'
+    : 'other';
+  console.error(`BROWSER_START_FAILURE stage=${stage} category=${category}`);
+}
+
 async function requestBackend(endpoint, body) {
   const response = await fetch(`${backend}${endpoint}`, {
     method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
@@ -180,13 +195,15 @@ async function sessionRequest(req, res, accountId, operation) {
       sessions.set(accountId, session);
       try {
         await session.page.goto(publishUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
-      } catch {
+      } catch (error) {
+        browserFailure('navigate', error);
         await closeLoginSession(accountId, session, 'login_required');
         return respond(res, 503, { error: 'browser page did not open' });
       }
       touchSession(session);
       return respond(res, 200, { started: true, session_id: session.sessionId });
     } catch (error) {
+      browserFailure('launch', error);
       const opened = sessions.get(accountId);
       if (opened) await closeLoginSession(accountId, opened, 'login_required');
       else {
