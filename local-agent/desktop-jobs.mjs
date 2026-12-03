@@ -4,16 +4,22 @@ import { withJournal } from './desktop-journal.mjs';
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const REQUEST = /^[A-Za-z0-9_-]{43}$/;
+const HISTORY_LIMIT = 1000;
 const randomId = () => randomBytes(32).toString('base64url');
 
 function validate(record, userId) {
   if (!record || record.version !== 1 || record.userId !== userId || !REQUEST.test(record.requestId || '') ||
-      !REQUEST.test(record.closeChallenge || '') || !['claiming', 'empty', 'pending', 'assigned', 'terminal'].includes(record.phase) ||
+      !REQUEST.test(record.closeChallenge || '') || !['claiming', 'empty', 'pending', 'assigned', 'terminal', 'closed'].includes(record.phase) ||
       (record.jobId != null && !ID.test(record.jobId))) throw new Error('本机任务记录异常，请人工核查');
   if (record.event && (!REQUEST.test(record.event.event_id || '') ||
       !['failed', 'needs_login'].includes(record.event.state) || typeof record.event.error !== 'string' ||
       !record.event.details || typeof record.event.details !== 'object' || Array.isArray(record.event.details))) {
     throw new Error('本机任务记录异常，请人工核查');
+  }
+  if (record.history !== undefined && (!Array.isArray(record.history) || record.history.length > HISTORY_LIMIT ||
+      record.history.some(item => !item || !REQUEST.test(item.requestId || '') || !ID.test(item.jobId || '') ||
+        !REQUEST.test(item.eventId || '') || !['failed', 'needs_login'].includes(item.state)))) {
+    throw new Error('本机任务历史记录异常，请人工核查');
   }
   return record;
 }
@@ -55,11 +61,25 @@ async function claimExisting({ journal, post, userId }, record) {
 export async function claimOnce(input) {
   return use(input, async scope => {
     const previous = await scope.journal.read();
-    if (previous && validate(previous, scope.userId).phase !== 'empty') {
-      throw new Error('已有未结束的本机任务记录，请先核查');
+    let history = [];
+    if (previous) {
+      validate(previous, scope.userId);
+      history = [...(previous.history || [])];
+      if (previous.phase === 'closed') {
+        if (previous.closePending !== false || previous.eventAcknowledged !== true || !previous.jobId ||
+            !previous.event || previous.event.state !== previous.serverState ||
+            !['failed', 'needs_login'].includes(previous.serverState)) {
+          throw new Error('关闭回执尚未确认，请人工核查');
+        }
+        if (history.length >= HISTORY_LIMIT) throw new Error('本机任务历史记录已满，请人工处理');
+        history.push({ requestId: previous.requestId, jobId: previous.jobId,
+          eventId: previous.event.event_id, state: previous.serverState });
+      } else if (previous.phase !== 'empty' || previous.jobId || previous.event || previous.abandonPending === true) {
+        throw new Error('已有未结束的本机任务记录，请先核查');
+      }
     }
     const record = { version: 1, userId: scope.userId, requestId: randomId(), closeChallenge: randomId(),
-      phase: 'claiming', jobId: null };
+      phase: 'claiming', jobId: null, history };
     await scope.journal.write(record);
     return claimExisting(scope, record);
   });
@@ -80,7 +100,7 @@ export async function inspectJournal(input) {
   });
 }
 
-// No submitting, confirmation or closure is exposed by this dormant foundation.
+// No submitting or publication confirmation is exposed by this dormant foundation.
 export async function reportPreparationFailure(input, reason) {
   if (!['failed', 'needs_login'].includes(reason)) throw new Error('任务状态无效');
   return use(input, async scope => {
@@ -112,5 +132,52 @@ export async function recoverState(input) {
     const record = validate(await scope.journal.read(), scope.userId);
     if (!record.event || record.eventAcknowledged) throw new Error('没有可恢复的状态记录');
     return sendEvent(scope, record);
+  });
+}
+
+export async function abandonPendingClaim(input) {
+  return use(input, async scope => {
+    const record = validate(await scope.journal.read(), scope.userId);
+    if (!['claiming', 'pending'].includes(record.phase) || record.jobId || record.event) {
+      throw new Error('当前领取请求不能放弃，请人工核查');
+    }
+    record.abandonPending = true;
+    await scope.journal.write(record);
+    const result = await scope.post('/api/desktop/jobs/claim/abandon', {
+      request_id: record.requestId, close_challenge: record.closeChallenge,
+    });
+    if (result?.job !== null || result.abandoned !== true || result.recovery_only !== true) {
+      throw new Error('领取请求结果未确认，请人工核查');
+    }
+    record.phase = 'empty';
+    record.abandonPending = false;
+    await scope.journal.write(record);
+    return summary(record);
+  });
+}
+
+// Trusted Electron main-process only: pass its actual automatic-space result,
+// never a value from a renderer or a remote page.
+export async function reportBrowserClosed(input, cleanup) {
+  return use(input, async scope => {
+    const record = validate(await scope.journal.read(), scope.userId);
+    if (record.phase !== 'terminal' || !record.jobId || !record.eventAcknowledged ||
+        !record.event || record.event.state !== record.serverState ||
+        !['failed', 'needs_login'].includes(record.serverState) ||
+        !cleanup || cleanup.jobId !== record.jobId ||
+        cleanup.automaticResult?.cleanupConfirmed !== true ||
+        cleanup.automaticResult?.submissionAttempted !== false) {
+      throw new Error('任务结果或浏览器关闭状态未确认，请人工核查');
+    }
+    record.closePending = true;
+    await scope.journal.write(record);
+    const result = await scope.post(`/api/desktop/jobs/${encodeURIComponent(record.jobId)}/closed`, {
+      challenge: record.closeChallenge, browser_closed: true,
+    });
+    if (result?.ok !== true || result.released !== true) throw new Error('关闭回执未确认，请人工核查');
+    record.closePending = false;
+    record.phase = 'closed';
+    await scope.journal.write(record);
+    return summary(record);
   });
 }

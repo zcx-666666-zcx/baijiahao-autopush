@@ -172,7 +172,7 @@ export async function withDesktopJobCredentials(input, callback) {
     .update(saved.installationId).update('\0').update(ctx.key).digest();
   const journalId = createHash('sha256').update(ctx.key).update('\0').update(saved.installationId).digest('hex');
   const post = async (endpoint, payload) => {
-    if (!/^\/api\/desktop\/jobs\/(?:claim|claim\/abandon|[A-Za-z0-9_-]{1,128}\/state)$/.test(endpoint)) {
+    if (!/^\/api\/desktop\/jobs\/(?:claim|claim\/abandon|[A-Za-z0-9_-]{1,128}\/(?:state|closed))$/.test(endpoint)) {
       throw new Error('本机任务请求无效');
     }
     await input.assertContext();
