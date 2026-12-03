@@ -9,6 +9,8 @@ const directory = path.dirname(fileURLToPath(import.meta.url));
 const keychainService = 'cn.baijiahao.autopush.desktop';
 const identifier = /^[A-Za-z0-9_-]{1,128}$/;
 const secret = /^[A-Za-z0-9_-]{43,128}$/;
+const maxAssetBytes = 10 * 1024 * 1024;
+const assetExtensions = Object.freeze({ 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp' });
 
 function context(input) {
   if (!input || typeof input.serviceUrl !== 'string' || typeof input.userId !== 'string' ||
@@ -161,6 +163,80 @@ export async function desktopCapability(input) {
   return { enabled: result?.enabled === true };
 }
 
+function validAssetSignature(type, bytes) {
+  if (type === 'image/jpeg') return bytes.length >= 3 && bytes.subarray(0, 3).equals(Buffer.from('ffd8ff', 'hex'));
+  if (type === 'image/png') return bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'));
+  if (type === 'image/webp') return bytes.length >= 12 && bytes.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    bytes.subarray(8, 12).toString('ascii') === 'WEBP';
+  return false;
+}
+
+async function downloadJobAssets(ctx, deviceToken, assertContext, job) {
+  if (!job || job.user_id !== ctx.userId || job.status !== 'preparing' || !identifier.test(job.id || '') ||
+      !Array.isArray(job.assets) || job.assets.length !== 4) throw new Error('任务素材信息无效');
+  const assets = job.assets.map(asset => {
+    if (!asset || !identifier.test(asset.id || '') || !/^[a-f0-9]{64}$/.test(asset.sha256 || '') ||
+        !Object.hasOwn(assetExtensions, asset.content_type)) throw new Error('任务素材信息无效');
+    return { id: asset.id, sha256: asset.sha256, contentType: asset.content_type };
+  });
+  const jobId = job.id;
+  await assertContext();
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'baijiahao-job-'));
+  try {
+    await fs.chmod(folder, 0o700);
+    const stat = await fs.lstat(folder);
+    if (!stat.isDirectory() || stat.isSymbolicLink() || (process.platform !== 'win32' && (stat.mode & 0o077))) {
+      throw new Error('本机素材目录不安全');
+    }
+    const files = [];
+    for (const [index, asset] of assets.entries()) {
+      await assertContext();
+      const endpoint = `/api/desktop/jobs/${encodeURIComponent(jobId)}/assets/${encodeURIComponent(asset.id)}`;
+      let response;
+      try {
+        response = await fetch(ctx.base + endpoint, { headers: {
+          authorization: `Bearer ${ctx.sessionToken}`, 'x-device-token': deviceToken,
+        }, redirect: 'error', signal: AbortSignal.timeout(30000) });
+      } catch { throw new Error('无法下载任务素材，请检查网络'); }
+      try {
+        await assertContext();
+        const type = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+        const lengthHeader = response.headers.get('content-length');
+        if (!response.ok || !response.body || type !== asset.contentType ||
+            (lengthHeader !== null && (!/^[0-9]+$/.test(lengthHeader) ||
+              Number(lengthHeader) < 1 || Number(lengthHeader) > maxAssetBytes))) {
+          throw new Error('任务素材下载失败或格式无效');
+        }
+        let size = 0;
+        const chunks = [];
+        const digest = createHash('sha256');
+        for await (const chunk of response.body) {
+          size += chunk.length;
+          if (size > maxAssetBytes) throw new Error('任务素材过大');
+          digest.update(chunk);
+          chunks.push(Buffer.from(chunk));
+        }
+        const bytes = Buffer.concat(chunks, size);
+        if (!size || (lengthHeader !== null && size !== Number(lengthHeader)) ||
+            digest.digest('hex') !== asset.sha256 || !validAssetSignature(type, bytes)) {
+          throw new Error('任务素材校验失败');
+        }
+        await assertContext();
+        const file = path.join(folder, `image-${index + 1}${assetExtensions[type]}`);
+        await fs.writeFile(file, bytes, { flag: 'wx', mode: 0o600 });
+        files.push(file);
+      } finally {
+        if (response.body && !response.body.locked) await response.body.cancel().catch(() => {});
+      }
+    }
+    await assertContext();
+    return { folder, files };
+  } catch (error) {
+    await fs.rm(folder, { recursive: true, force: true });
+    throw error;
+  }
+}
+
 // This callback is for trusted local-agent code only; never expose it to a renderer.
 export async function withDesktopJobCredentials(input, callback) {
   if (typeof callback !== 'function' || typeof input?.assertContext !== 'function') throw new Error('本机任务接口不可用');
@@ -180,7 +256,8 @@ export async function withDesktopJobCredentials(input, callback) {
     await input.assertContext();
     return result;
   };
-  try { return await callback({ journalId, key, post }); }
+  const downloadAssets = job => downloadJobAssets(ctx, saved.token, input.assertContext, job);
+  try { return await callback({ journalId, key, post, downloadAssets }); }
   finally { key.fill(0); }
 }
 
