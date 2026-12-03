@@ -161,6 +161,29 @@ export async function desktopCapability(input) {
   return { enabled: result?.enabled === true };
 }
 
+// This callback is for trusted local-agent code only; never expose it to a renderer.
+export async function withDesktopJobCredentials(input, callback) {
+  if (typeof callback !== 'function' || typeof input?.assertContext !== 'function') throw new Error('本机任务接口不可用');
+  await input.assertContext();
+  const ctx = await authenticate(input);
+  await input.assertContext();
+  const saved = await credential(ctx.key, false);
+  const key = createHash('sha256').update('desktop-job-journal-v1\0').update(saved.token).update('\0')
+    .update(saved.installationId).update('\0').update(ctx.key).digest();
+  const journalId = createHash('sha256').update(ctx.key).update('\0').update(saved.installationId).digest('hex');
+  const post = async (endpoint, payload) => {
+    if (!/^\/api\/desktop\/jobs\/(?:claim|claim\/abandon|[A-Za-z0-9_-]{1,128}\/state)$/.test(endpoint)) {
+      throw new Error('本机任务请求无效');
+    }
+    await input.assertContext();
+    const result = await request(ctx, endpoint, payload, saved.token);
+    await input.assertContext();
+    return result;
+  };
+  try { return await callback({ journalId, key, post }); }
+  finally { key.fill(0); }
+}
+
 export async function registerDesktop(input) {
   const ctx = await authenticate(input);
   const name = typeof input.deviceName === 'string' ? input.deviceName.trim() : '';
