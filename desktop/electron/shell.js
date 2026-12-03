@@ -2,6 +2,30 @@ const buttons = { workspace: document.getElementById('workspace'), account: docu
 const notice = document.getElementById('notice')
 const identify = document.getElementById('identify')
 const prepare = document.getElementById('prepare')
+const controls = document.getElementById('browser-controls')
+const back = document.getElementById('back')
+const forward = document.getElementById('forward')
+const reload = document.getElementById('reload')
+
+function selectPage(name) {
+  for (const [key, item] of Object.entries(buttons)) {
+    item.classList.toggle('active', key === name)
+    item.setAttribute('aria-pressed', key === name ? 'true' : 'false')
+  }
+  controls.hidden = name !== 'account'
+  prepare.hidden = true
+  notice.textContent = name === 'account' ? '请登录要使用的百家号' : '自动发布暂未开放'
+  notice.classList.remove('error')
+}
+
+back.addEventListener('click', () => void window.desktop.navigate('back'))
+forward.addEventListener('click', () => void window.desktop.navigate('forward'))
+reload.addEventListener('click', () => void window.desktop.navigate('reload'))
+window.desktop.onNavigation(state => {
+  back.disabled = !state.canGoBack
+  forward.disabled = !state.canGoForward
+})
+window.desktop.onPage(selectPage)
 
 for (const [name, button] of Object.entries(buttons)) {
   button.addEventListener('click', async () => {
@@ -9,14 +33,8 @@ for (const [name, button] of Object.entries(buttons)) {
     try {
       const result = await window.desktop.show(name)
       if (!result.ok) { notice.textContent = result.message; notice.classList.add('error'); return }
-      for (const [key, item] of Object.entries(buttons)) {
-        item.classList.toggle('active', key === name)
-        item.setAttribute('aria-pressed', key === name ? 'true' : 'false')
-      }
-      notice.textContent = name === 'account' ? '请登录要使用的百家号' : '自动发布暂未开放'
+      selectPage(name)
       identify.hidden = true
-      prepare.hidden = true
-      notice.classList.remove('error')
     } catch { notice.textContent = '打开失败，请重新试一次'; notice.classList.add('error') }
     finally { button.disabled = false }
   })
@@ -48,12 +66,9 @@ prepare.addEventListener('click', async () => {
 })
 
 window.desktop.onStatus(message => {
+  selectPage('workspace')
   notice.textContent = message
   notice.classList.add('error')
   identify.hidden = true
   prepare.hidden = true
-  for (const [key, item] of Object.entries(buttons)) {
-    item.classList.toggle('active', key === 'workspace')
-    item.setAttribute('aria-pressed', key === 'workspace' ? 'true' : 'false')
-  }
 })

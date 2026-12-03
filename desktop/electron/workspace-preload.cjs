@@ -1,5 +1,9 @@
 const { contextBridge, ipcRenderer } = require('electron')
 
+contextBridge.exposeInMainWorld('desktop', Object.freeze({
+  openBaijiahao: () => ipcRenderer.invoke('workspace:open-account'),
+}))
+
 contextBridge.exposeInMainWorld('webkit', Object.freeze({
   messageHandlers: Object.freeze({
     localAgent: Object.freeze({

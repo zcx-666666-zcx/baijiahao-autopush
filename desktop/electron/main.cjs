@@ -3,13 +3,18 @@
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { pathToFileURL } = require('node:url');
-const { app, BrowserWindow, WebContentsView, ipcMain, session } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, session, protocol } = require('electron');
 const { createBrowserCore } = require('../../embedded-browser/index.cjs');
 const { createPreparation } = require('./prepare-data.cjs');
 
 const WORKSPACE = 'https://zhanhui.cloud/baijiahao/';
+const LOCAL_WORKSPACE = 'workspace://app/';
+protocol.registerSchemesAsPrivileged([{ scheme: 'workspace', privileges: {
+  standard: true, secure: true, supportFetchAPI: true,
+} }]);
 const HEADER_HEIGHT = 68;
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
+const PREPARATION_ENABLED = false;
 let window;
 let workspace;
 let browser;
@@ -22,11 +27,69 @@ let picker;
 function workspaceUrl(value) {
   try {
     const url = new URL(value);
-    const decoded = decodeURIComponent(url.pathname);
-    return url.origin === new URL(WORKSPACE).origin && !url.username && !url.password &&
-      !decoded.includes('\\') && !decoded.split('/').some(part => part === '.' || part === '..') &&
-      decoded.startsWith('/baijiahao/');
+    return url.protocol === 'workspace:' && url.host === 'app' && !url.username && !url.password &&
+      url.pathname === '/index.html';
   } catch { return false; }
+}
+
+function installWorkspaceProtocol(workSession) {
+  const root = path.resolve(__dirname, '../../frontend/dist');
+  const securityHeaders = {
+    'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+    'X-Content-Type-Options': 'nosniff',
+    'Cache-Control': 'no-store',
+  };
+  workSession.protocol.handle('workspace', async request => {
+    try {
+      const url = new URL(request.url);
+      if (url.hostname !== 'app' || url.port || url.username || url.password) return new Response(null, { status: 403 });
+      if (url.pathname.startsWith('/api/')) {
+        if (!['GET', 'POST', 'PATCH', 'DELETE'].includes(request.method) || /%2f|%5c|%2e/i.test(url.pathname)) return new Response(null, { status: 400 });
+        const destination = new URL(url.pathname.slice(1) + url.search, WORKSPACE);
+        const headers = new Headers();
+        for (const name of ['accept', 'authorization', 'content-type']) {
+          const value = request.headers.get(name);
+          if (value) headers.set(name, value);
+        }
+        let body;
+        if (request.body && request.method !== 'GET') {
+          const limit = 12 * 1024 * 1024;
+          const declared = Number(request.headers.get('content-length') || 0);
+          if (Number.isFinite(declared) && declared > limit) return new Response(null, { status: 413 });
+          const reader = request.body.getReader();
+          const chunks = [];
+          let size = 0;
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            size += value.byteLength;
+            if (size > limit) {
+              await reader.cancel().catch(() => {});
+              return new Response(null, { status: 413 });
+            }
+            chunks.push(Buffer.from(value));
+          }
+          body = Buffer.concat(chunks, size);
+        }
+        const response = await fetch(destination, { method: request.method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(120000) });
+        if (response.status >= 300 && response.status < 400) return new Response(null, { status: 502 });
+        const out = new Headers({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+        const type = response.headers.get('content-type');
+        if (type) out.set('Content-Type', type);
+        return new Response(response.body, { status: response.status, headers: out });
+      }
+      if (!['GET', 'HEAD'].includes(request.method)) return new Response(null, { status: 405 });
+      const pathname = url.pathname === '/' ? '/index.html' : url.pathname;
+      if (pathname !== '/index.html' && !/^\/assets\/[A-Za-z0-9._-]+\.(?:js|css|svg|png|woff2?)$/.test(pathname)) return new Response(null, { status: 404 });
+      const filename = path.join(root, pathname.slice(1));
+      const bytes = await fs.readFile(filename);
+      const extension = path.extname(filename);
+      const type = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff': 'font/woff', '.woff2': 'font/woff2' }[extension];
+      return new Response(request.method === 'HEAD' ? null : bytes, { status: 200, headers: { ...securityHeaders, 'Content-Type': type } });
+    } catch {
+      return new Response(null, { status: 502 });
+    }
+  });
 }
 
 function bounds() {
@@ -111,6 +174,7 @@ function createWindow() {
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', event => event.preventDefault());
   const workSession = session.fromPartition('persist:content-workspace');
+  installWorkspaceProtocol(workSession);
   workSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   workSession.setPermissionCheckHandler(() => false);
   workSession.on('will-download', event => event.preventDefault());
@@ -124,12 +188,14 @@ function createWindow() {
   }
   window.contentView.addChildView(workspace);
   workspace.setBounds(bounds());
-  browser = createBrowserCore({ window, bounds: bounds() });
+  browser = createBrowserCore({ window, bounds: bounds(), onNavigationStateChange: state => {
+    if (window && !window.isDestroyed()) window.webContents.send('shell:navigation', state);
+  } });
   window.on('resize', () => { if (!window.isDestroyed()) { workspace.setBounds(bounds()); browser.setBounds(bounds()); } });
   window.on('closed', () => { clearInterval(monitor); window = null; workspace = null; browser = null; });
   window.loadFile(path.join(__dirname, 'shell.html'));
-  workspace.webContents.loadURL(WORKSPACE).catch(() => {
-    if (window && !window.isDestroyed()) window.webContents.send('shell:status', '工作台连接失败，请检查网络后重新打开');
+  workspace.webContents.loadURL(`${LOCAL_WORKSPACE}index.html`).catch(() => {
+    if (window && !window.isDestroyed()) window.webContents.send('shell:status', '工作台打开失败，请重新打开应用');
   });
   monitor = setInterval(async () => {
     if (visible !== 'account' || checking || switching || !window) return;
@@ -144,8 +210,8 @@ function createWindow() {
   }, 10000);
 }
 
-ipcMain.handle('shell:show', async (event, name) => {
-  if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || !['workspace', 'account'].includes(name)) return { ok: false, message: '无法打开页面' };
+async function showPage(name) {
+  if (!window || !['workspace', 'account'].includes(name)) return { ok: false, message: '无法打开页面' };
   if (switching) return { ok: false, message: '正在打开，请稍候' };
   switching = true;
   try {
@@ -158,6 +224,8 @@ ipcMain.handle('shell:show', async (event, name) => {
     browser.showAccount();
     workspace.setVisible(false);
     visible = 'account';
+    window.webContents.send('shell:page', 'account');
+    window.webContents.send('shell:navigation', browser.getNavigationState());
     return { ok: true };
   } catch (error) {
     const code = typeof error.message === 'string' ? error.message.match(/\bERR_[A-Z_]+\b/)?.[0] : null;
@@ -166,6 +234,27 @@ ipcMain.handle('shell:show', async (event, name) => {
     if (window && browser) showWorkspace(message);
     return { ok: false, message };
   } finally { switching = false; }
+}
+
+ipcMain.handle('shell:show', async (event, name) => {
+  if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) return { ok: false, message: '无法打开页面' };
+  return showPage(name);
+});
+
+ipcMain.handle('workspace:open-account', async event => {
+  if (!workspace || visible !== 'workspace' || event.sender !== workspace.webContents ||
+      event.senderFrame !== workspace.webContents.mainFrame || !workspaceUrl(event.senderFrame.url)) {
+    return { ok: false, message: '无法打开页面' };
+  }
+  return showPage('account');
+});
+
+ipcMain.handle('shell:navigate', (event, action) => {
+  if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame ||
+      visible !== 'account' || switching || !['back', 'forward', 'reload'].includes(action)) return;
+  if (action === 'back') browser.goBack();
+  if (action === 'forward') browser.goForward();
+  if (action === 'reload') browser.reload();
 });
 
 ipcMain.handle('workspace:pair', async (event, token) => {
@@ -216,6 +305,7 @@ ipcMain.handle('article-picker:cancel', event => {
 });
 
 ipcMain.handle('shell:prepare', async event => {
+  if (!PREPARATION_ENABLED) return { ok: false, message: '文章准备暂未开放' };
   if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || visible !== 'account' || switching) {
     return { ok: false, message: '请先打开百家号' };
   }
@@ -223,28 +313,25 @@ ipcMain.handle('shell:prepare', async event => {
   let downloaded;
   let contextInvalid = true;
   try {
-    const context = await authorizedAccount();
+    const { userId } = await workspaceAccess();
+    const context = { userId, accountId: 'local' };
     const active = browser.getActiveAccount();
     if (!active || active.userId !== context.userId || active.accountId !== context.accountId) throw new Error('账号连接已变化，请重新打开');
-    const preparation = createPreparation({ base: WORKSPACE, access: workspaceAccess, account: authorizedAccount });
-    const identity = await preparation.confirmedIdentity(context);
+    const preparation = createPreparation({ base: WORKSPACE, access: workspaceAccess });
     contextInvalid = false;
     const articles = await preparation.available(context);
     const selected = await pickArticle(articles);
     if (!selected) return { ok: true, message: '已取消' };
     const article = articles.find(item => item.id === selected);
     const assertContext = async () => {
-      try { await preparation.verify(context, article, identity); }
+      try { await preparation.verify(context, article); }
       catch (error) { contextInvalid = true; throw error; }
     };
     await assertContext();
-    let observed;
-    try { observed = await browser.readIdentity(context); }
-    catch { contextInvalid = true; throw new Error('百家号身份无法确认，请重新登录并核对'); }
-    if (observed.kind !== identity.kind || observed.value !== identity.value) {
-      contextInvalid = true;
-      throw new Error('百家号信息已变化，请重新核对');
-    }
+    let identity;
+    try { identity = await browser.readIdentity(context); }
+    catch { throw new Error('百家号身份无法确认，请重新登录并核对'); }
+    if (identity.kind !== 'baijiahao_id_sha256_v1' || !/^[a-f0-9]{64}$/.test(identity.value || '')) throw new Error('百家号身份无法确认，请重新登录并核对');
     await assertContext();
     downloaded = await preparation.download(context, article, assertContext);
     const module = await import(pathToFileURL(path.join(__dirname, '../../local-agent/prepare.mjs')).href);

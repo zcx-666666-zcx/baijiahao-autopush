@@ -2,11 +2,14 @@ import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { build } from 'esbuild';
 import { packager } from '@electron/packager';
 
 const packaging = path.dirname(fileURLToPath(import.meta.url));
 const root = path.dirname(packaging);
+const exec = promisify(execFile);
 const args = process.argv.slice(2);
 const value = (name, fallback) => {
   const index = args.indexOf(name);
@@ -39,6 +42,10 @@ if (args.includes('--build-core')) {
     throw new Error('Supported targets: darwin or win32, x64 or arm64.');
   }
   const output = path.resolve(value('--out', path.join(packaging, 'dist')));
+  const windows = process.platform === 'win32';
+  const command = windows ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe') : 'npm';
+  const buildArgs = windows ? ['/d', '/s', '/c', 'npm.cmd run build'] : ['run', 'build'];
+  await exec(command, buildArgs, { cwd: path.join(root, 'frontend'), maxBuffer: 4 * 1024 * 1024 });
   const stage = await mkdtemp(path.join(os.tmpdir(), 'baijiahao-package-'));
   try {
     const files = [
@@ -68,6 +75,7 @@ if (args.includes('--build-core')) {
       await mkdir(path.dirname(destination), { recursive: true });
       await cp(path.join(root, name), destination, { recursive: true, errorOnExist: true, force: false });
     }
+    await cp(path.join(root, 'frontend/dist'), path.join(stage, 'frontend/dist'), { recursive: true, errorOnExist: true, force: false });
     await buildCore(path.join(stage, 'embedded-browser/dist/ego-helpers.mjs'));
     await mkdir(path.join(stage, 'licenses'), { recursive: true });
     await cp(path.join(packaging, 'node_modules/acorn/LICENSE'), path.join(stage, 'licenses/acorn.txt'));

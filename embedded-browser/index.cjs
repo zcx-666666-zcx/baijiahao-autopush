@@ -30,14 +30,23 @@ function allowedNavigation(value) {
   }
 }
 
-function protectContents(contents) {
-  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+function protectContents(contents, options = {}) {
+  contents.setWindowOpenHandler(options.openHandler || (() => ({ action: 'deny' })));
   for (const name of ['will-navigate', 'will-redirect']) {
     contents.on(name, (event, url, _inPlace, isMainFrame) => {
       const mainFrame = event.isMainFrame ?? isMainFrame;
       if (mainFrame !== false && !allowedNavigation(event.url || url)) event.preventDefault();
     });
   }
+}
+
+function isLoginPopup(value) {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443')) return false;
+    if (url.hostname === 'passport.baidu.com' || url.hostname === 'wappass.baidu.com') return true;
+    return url.hostname === 'baijiahao.baidu.com' && /^\/.*passVerification(?:\/|$)/i.test(url.pathname);
+  } catch { return false; }
 }
 
 function accountSession(account) {
@@ -73,11 +82,57 @@ async function identityFromPage(page) {
   };
 }
 
-function createBrowserCore({ window, bounds }) {
+function createBrowserCore({ window, bounds, onNavigationStateChange = () => {} }) {
   if (!window || window.isDestroyed()) throw new Error('应用窗口不可用。');
   let rect = bounds;
   let active = null;
   let busy = false;
+  let preparationShield = null;
+  let preparationEditor = null;
+  const popups = new Set();
+
+  function getNavigationState() {
+    const contents = active?.view.webContents;
+    if (!contents || contents.isDestroyed()) return { canGoBack: false, canGoForward: false, loading: false };
+    return { canGoBack: contents.navigationHistory.canGoBack(),
+      canGoForward: contents.navigationHistory.canGoForward(), loading: contents.isLoading() };
+  }
+
+  function notifyNavigation() {
+    try { onNavigationStateChange(getNavigationState()); } catch {}
+  }
+
+  function monitorNavigation(contents) {
+    for (const event of ['did-start-loading', 'did-stop-loading', 'did-navigate', 'did-navigate-in-page']) {
+      contents.on(event, notifyNavigation);
+    }
+  }
+
+  function closePopups() {
+    for (const popup of popups) if (!popup.isDestroyed()) popup.destroy();
+    popups.clear();
+  }
+
+  function protectAccountContents(contents, owner = contents) {
+    protectContents(contents, { openHandler: ({ url }) => {
+      if (busy || !active || active.view.webContents !== owner || !active.visible ||
+          !isLoginPopup(url) || popups.size >= 3) return { action: 'deny' };
+      return { action: 'allow', overrideBrowserWindowOptions: {
+        parent: window, width: 760, height: 700, autoHideMenuBar: true,
+        webPreferences: { session: contents.session, sandbox: true, contextIsolation: true,
+          nodeIntegration: false, webSecurity: true },
+      } };
+    } });
+    contents.on('did-create-window', popup => {
+      if (busy || !active || active.view.webContents !== owner || !active.visible || popups.size >= 3) {
+        popup.destroy();
+        return;
+      }
+      popups.add(popup);
+      protectAccountContents(popup.webContents, owner);
+      popup.on('closed', () => popups.delete(popup));
+    });
+  }
 
   function assertIdle() {
     if (busy) throw new Error('账号正在处理中，请稍后再试。');
@@ -85,11 +140,13 @@ function createBrowserCore({ window, bounds }) {
 
   function closeAccount() {
     assertIdle();
+    closePopups();
     if (!active) return;
     const { view } = active;
     active = null;
     if (!window.isDestroyed()) window.contentView.removeChildView(view);
     if (!view.webContents.isDestroyed()) view.webContents.close({ waitForBeforeUnload: false });
+    notifyNavigation();
   }
 
   async function openAccount(account, options = {}) {
@@ -112,7 +169,8 @@ function createBrowserCore({ window, bounds }) {
         nodeIntegration: false,
         webSecurity: true,
       } });
-      protectContents(view.webContents);
+      protectAccountContents(view.webContents);
+      monitorNavigation(view.webContents);
       active = { partition, account: { userId: account.userId, accountId: account.accountId },
         view, visible: options.visible !== false };
       window.contentView.addChildView(view);
@@ -127,11 +185,13 @@ function createBrowserCore({ window, bounds }) {
       throw error;
     } finally {
       busy = false;
+      notifyNavigation();
     }
   }
 
   function hideAccount() {
     assertIdle();
+    closePopups();
     if (active && !active.view.webContents.isDestroyed()) {
       active.visible = false;
       active.view.setVisible(false);
@@ -150,10 +210,30 @@ function createBrowserCore({ window, bounds }) {
   function setBounds(next) {
     rect = next;
     if (active && !active.view.webContents.isDestroyed()) active.view.setBounds(rect);
+    if (preparationEditor && !preparationEditor.webContents.isDestroyed()) preparationEditor.setBounds(rect);
+    if (preparationShield && !preparationShield.webContents.isDestroyed()) preparationShield.setBounds(rect);
   }
 
   function getActiveAccount() {
     return active ? { ...active.account } : null;
+  }
+
+  function goBack() {
+    assertIdle();
+    const contents = active?.view.webContents;
+    if (contents && !contents.isDestroyed() && contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack();
+  }
+
+  function goForward() {
+    assertIdle();
+    const contents = active?.view.webContents;
+    if (contents && !contents.isDestroyed() && contents.navigationHistory.canGoForward()) contents.navigationHistory.goForward();
+  }
+
+  function reload() {
+    assertIdle();
+    const contents = active?.view.webContents;
+    if (contents && !contents.isDestroyed()) contents.reload();
   }
 
   async function readIdentity(account) {
@@ -167,6 +247,7 @@ function createBrowserCore({ window, bounds }) {
     sdkBusy = true;
     const current = active;
     const wasVisible = current.visible;
+    closePopups();
     let transport;
     let sdk;
     let task;
@@ -209,6 +290,7 @@ function createBrowserCore({ window, bounds }) {
     sdkBusy = true;
     const current = active;
     const wasVisible = current.visible;
+    closePopups();
     const previousEgo = globalThis.ego;
     let sdk;
     let task;
@@ -218,6 +300,18 @@ function createBrowserCore({ window, bounds }) {
     let retained;
     try {
       current.view.setVisible(false);
+      if (wasVisible) {
+        preparationShield = new WebContentsView({ webPreferences: {
+          sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true,
+        } });
+        preparationShield.setBackgroundColor('#00000000');
+        preparationShield.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+        preparationShield.webContents.on('will-navigate', event => event.preventDefault());
+        window.contentView.addChildView(preparationShield);
+        preparationShield.setBounds(rect);
+        await preparationShield.webContents.loadURL('data:text/html,<body style="background:transparent"></body>');
+        preparationShield.webContents.focus();
+      }
       process.env.EGO_BROWSER_STATE_DIR = path.join(app.getPath('userData'), 'browser-control');
       sdk = await import('./dist/ego-helpers.mjs');
       transport = createEditorTransport({
@@ -226,11 +320,18 @@ function createBrowserCore({ window, bounds }) {
         allowedFiles: options.allowedFiles,
         onCreate(view) {
           if (window.isDestroyed()) throw new Error('应用窗口已关闭。');
-          view.setVisible(false);
+          if (!preparationEditor) preparationEditor = view;
+          view.setVisible(wasVisible && view === preparationEditor);
           window.contentView.addChildView(view);
           view.setBounds(rect);
+          if (preparationShield && !preparationShield.webContents.isDestroyed()) {
+            window.contentView.removeChildView(preparationShield);
+            window.contentView.addChildView(preparationShield);
+            preparationShield.webContents.focus();
+          }
         },
         onDestroy(view) {
+          if (preparationEditor === view) preparationEditor = null;
           if (!window.isDestroyed()) window.contentView.removeChildView(view);
         },
       });
@@ -260,11 +361,22 @@ function createBrowserCore({ window, bounds }) {
       } catch (error) { if (!failure) failure = error; }
       if (previousEgo === undefined) delete globalThis.ego;
       else globalThis.ego = previousEgo;
+      const shield = preparationShield;
+      preparationShield = null;
+      preparationEditor = null;
+      if (shield) {
+        try { if (!window.isDestroyed()) window.contentView.removeChildView(shield); }
+        catch (error) { if (!failure) failure = error; }
+        try { if (!shield.webContents.isDestroyed()) shield.webContents.close({ waitForBeforeUnload: false }); }
+        catch (error) { if (!failure) failure = error; }
+      }
       try {
         if (retained && active === current && !window.isDestroyed()) {
           window.contentView.removeChildView(current.view);
           if (!current.view.webContents.isDestroyed()) current.view.webContents.close({ waitForBeforeUnload: false });
           current.view = retained.view;
+          protectAccountContents(current.view.webContents);
+          monitorNavigation(current.view.webContents);
           current.view.setBounds(rect);
           current.view.setVisible(wasVisible);
         } else if (active === current && !current.view.webContents.isDestroyed()) {
@@ -272,16 +384,22 @@ function createBrowserCore({ window, bounds }) {
         }
       } catch (error) {
         if (!failure) failure = error;
+        if (retained && current.view !== retained.view) {
+          try { if (!window.isDestroyed()) window.contentView.removeChildView(retained.view); } catch {}
+          try { if (!retained.view.webContents.isDestroyed()) retained.view.webContents.close({ waitForBeforeUnload: false }); } catch {}
+        }
       } finally {
         sdkBusy = false;
         busy = false;
+        notifyNavigation();
       }
     }
     if (failure) throw failure;
     return result;
   }
 
-  return { openAccount, hideAccount, showAccount, closeAccount, setBounds, getActiveAccount, readIdentity, withAccountSpace };
+  return { openAccount, hideAccount, showAccount, closeAccount, setBounds, getActiveAccount,
+    goBack, goForward, reload, getNavigationState, readIdentity, withAccountSpace };
 }
 
 module.exports = { createBrowserCore, accountSession, protectContents };

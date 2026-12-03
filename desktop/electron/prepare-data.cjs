@@ -6,9 +6,7 @@ const path = require('node:path');
 
 const MAX_IMAGE = 10 * 1024 * 1024;
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
-const HASH = /^[a-f0-9]{64}$/;
-
-function createPreparation({ base, access, account }) {
+function createPreparation({ base, access }) {
   async function request(endpoint, userId) {
     const auth = await access();
     if (auth.userId !== userId) throw new Error('工作台账号已变化，请重试');
@@ -40,24 +38,11 @@ function createPreparation({ base, access, account }) {
     return articles.filter(validArticle);
   }
 
-  async function confirmedIdentity(context) {
-    const accounts = await json('accounts', context.userId);
-    if (!Array.isArray(accounts)) throw new Error('无法读取账号');
-    const match = accounts.find(item => item.id === context.accountId);
-    if (!match || match.device_id !== context.deviceId || match.busy || match.identity_verified !== true ||
-        match.identity?.kind !== 'baijiahao_id_sha256_v1' || !HASH.test(match.identity?.value || '')) {
-      throw new Error('请先在工作台核对并确认百家号');
+  async function verify(context, article) {
+    if (!context || !ID.test(context.userId || '') || context.accountId !== 'local') {
+      throw new Error('工作台账号已变化，请重新准备');
     }
-    return { kind: match.identity.kind, value: match.identity.value };
-  }
-
-  async function verify(context, article, identity) {
-    const fresh = await account();
-    if (fresh.userId !== context.userId || fresh.accountId !== context.accountId || fresh.deviceId !== context.deviceId) {
-      throw new Error('账号连接已变化，请重新准备');
-    }
-    const [confirmed, articles] = await Promise.all([confirmedIdentity(context), available(context)]);
-    if (confirmed.kind !== identity.kind || confirmed.value !== identity.value) throw new Error('百家号信息已变化，请重新核对');
+    const articles = await available(context);
     const latest = articles.find(item => item.id === article.id);
     if (!latest || articleSnapshot(latest) !== articleSnapshot(article)) throw new Error('文章已修改或取消核对，请重新准备');
   }
@@ -98,7 +83,7 @@ function createPreparation({ base, access, account }) {
     }
   }
 
-  return { available, confirmedIdentity, verify, download };
+  return { available, verify, download };
 }
 
 module.exports = { createPreparation };
