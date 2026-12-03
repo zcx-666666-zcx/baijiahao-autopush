@@ -107,6 +107,30 @@ class LegacyImportTests(unittest.TestCase):
         raw = package(lambda m: m['exhibitions'][0].update(api_key='do-not-import'))
         self.assertEqual(self.preview(raw).status_code, 400)
 
+    def test_repeated_scene_image_preserves_four_distinct_slots(self):
+        def repeat_scene(manifest):
+            manifest['articles'][0]['images'][2] = dict(manifest['articles'][0]['images'][0])
+        raw = package(repeat_scene)
+        # Remove the original unreferenced entry, keeping the bundle strict.
+        output = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(raw)) as old, zipfile.ZipFile(output, 'w') as new:
+            manifest = json.loads(old.read('manifest.json'))
+            paths = {image['path'] for image in manifest['articles'][0]['images']}
+            new.writestr('manifest.json', json.dumps(manifest, ensure_ascii=False))
+            for path in paths:
+                new.writestr(path, old.read(path))
+        raw = output.getvalue()
+        preview = self.preview(raw)
+        self.assertEqual(preview.status_code, 200, preview.text)
+        result = self.commit(raw, preview.json()['sha256'])
+        self.assertEqual(result.status_code, 200, result.text)
+        with self.sessions() as db:
+            article = db.scalar(select(Article))
+            self.assertEqual(len(set(article.asset_ids)), 4)
+            first, repeated = db.get(Asset, article.asset_ids[0]), db.get(Asset, article.asset_ids[2])
+            self.assertEqual(first.sha256, repeated.sha256)
+            self.assertEqual(article.approval_hash, '')
+
     def test_bad_png_metadata_is_removed_and_alpha_preserved(self):
         raw = package(); digest = self.preview(raw).json()['sha256']
         self.assertEqual(self.commit(raw, digest).status_code, 200)

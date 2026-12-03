@@ -147,8 +147,6 @@ def read_archive(stream):
                     if existing_role != image['role']:
                         invalid('同一图片不能同时作为现场图和联系方式图')
                     digests.append(match[1]); referenced.add(image['path'])
-                if len(set(digests)) != 4:
-                    invalid('每篇文章需要四张不同的图片')
             if any(len(refs) > 50 for refs in expo_images.values()):
                 invalid('单场展会图片不能超过50张，请减少所选文章')
             if set(names) != referenced | {'manifest.json'}:
@@ -184,9 +182,6 @@ def read_archive(stream):
                 cleaned_bytes += len(images[name])
                 if cleaned_bytes > MAX_CLEANED_BYTES:
                     invalid('图片总大小过大，请减少所选内容')
-            for article in articles:
-                if len({hashlib.sha256(images[image['path']]).digest() for image in article['images']}) != 4:
-                    invalid('每篇文章需要四张不同的图片')
             for expo_id in expo_ids:
                 clean_roles = {}
                 for article in articles:
@@ -312,7 +307,10 @@ def create_router(*, current_user, db_session, data_dir, lock_user=None):
                         missing[sha] = (content, [])
                     missing[sha][1].append(name)
             current = db.scalar(select(func.count()).select_from(Asset).where(Asset.user_id == user.id))
-            if current + len(missing) > 200:
+            duplicate_slots = sum(len(item['images']) - len({hashlib.sha256(images[image['path']]).digest()
+                                                              for image in item['images']})
+                                  for item in new_articles)
+            if current + len(missing) + duplicate_slots > 200:
                 raise HTTPException(409, '图片数量超过上限，请减少导入内容')
             folder = Path(data_dir) / 'assets'
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -334,8 +332,26 @@ def create_router(*, current_user, db_session, data_dir, lock_user=None):
                 counts['assets'] += 1
             for item in new_articles:
                 expo = expo_map[item['exhibition_source_id']]
+                selected_assets = []
+                used_ids = set()
+                for image in item['images']:
+                    asset = assets[image['path']]
+                    if asset.id in used_ids:
+                        content = images[image['path']]
+                        path = folder / (str(uuid4()) + '.png')
+                        with path.open('xb') as output:
+                            created.append(path)
+                            os.chmod(path, 0o600)
+                            output.write(content)
+                            output.flush()
+                            os.fsync(output.fileno())
+                        asset = Asset(user_id=user.id, filename=path.name, content_type='image/png',
+                                      size=len(content), path=str(path), sha256=hashlib.sha256(content).hexdigest())
+                        db.add(asset); db.flush(); counts['assets'] += 1
+                    selected_assets.append(asset)
+                    used_ids.add(asset.id)
                 article = Article(user_id=user.id, title=item['title'], body=item['body'], facts=item['facts'],
-                                  asset_ids=[assets[image['path']].id for image in item['images']],
+                                  asset_ids=[asset.id for asset in selected_assets],
                                   approval_hash='', status='draft')
                 db.add(article); db.flush()
                 db.add(ArticleExhibition(article_id=article.id, exhibition_id=expo.id, user_id=user.id))

@@ -111,10 +111,12 @@ class LegacyExportTests(unittest.TestCase):
         with self.assertRaises(ExportError):
             self.export()
 
-    def test_duplicate_image_content_is_rejected(self):
+    def test_duplicate_scene_image_content_is_preserved(self):
         (self.images / '2.jpg').write_bytes((self.images / '0.jpg').read_bytes())
-        with self.assertRaises(ExportError):
-            self.export(article_paths=[self.article], include_contact_image=True)
+        self.export(article_paths=[self.article], include_contact_image=True)
+        with zipfile.ZipFile(self.out) as package:
+            images = json.loads(package.read('manifest.json'))['articles'][0]['images']
+        self.assertEqual(images[0]['sha256'], images[2]['sha256'])
 
     def test_large_cleaned_image_is_resized_without_modifying_source(self):
         source = self.images / 'large.jpg'

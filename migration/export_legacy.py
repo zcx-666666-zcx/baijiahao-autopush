@@ -206,12 +206,8 @@ def export_package(root, output, *, exhibition_ids, article_paths=(), include_co
         facts = [f'{FIELD_LABELS[key]}：{exhibition[key]}' for key in FIELDS if exhibition[key] and '信息缺失' not in exhibition[key]]
         article['facts'] = '\n'.join(facts)[:30000]
         article['images'] = []
-        article_digests = set()
         for index, reference in enumerate(references):
             digest, content = read_image(root, reference)
-            if digest in article_digests:
-                raise ExportError('同一文章的四张图片不能重复')
-            article_digests.add(digest)
             if digest not in image_data:
                 image_bytes += len(content)
                 if image_bytes > MAX_ARCHIVE:
