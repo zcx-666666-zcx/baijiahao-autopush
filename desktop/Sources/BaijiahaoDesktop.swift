@@ -10,8 +10,8 @@ final class AgentModel: ObservableObject {
     @Published var configuredURL: URL?
     @Published var workbenchError = ""
     @Published var deviceToken = ""
-    @Published var status = "尚未启动"
-    @Published var details = "等待连接"
+    @Published var status = "尚未连接"
+    @Published var details = "请先连接这台电脑。"
     @Published var egoStatus = "正在检查"
     @Published var running = false
     @Published var busy = false
@@ -40,7 +40,7 @@ final class AgentModel: ObservableObject {
         serverURL = url.absoluteString
         workbenchURL = url
         configuredURL = url
-        details = "已读取本机设备配置，可以启动执行器。"
+        details = "这台电脑已完成设置。"
     }
 
     private var agentURL: URL {
@@ -68,15 +68,15 @@ final class AgentModel: ObservableObject {
 
     func configure(pairingToken: String? = nil, origin: URL? = nil, completion: ((Bool, String) -> Void)? = nil) {
         guard let url = canonicalServiceURL(origin?.absoluteString ?? serverURL) else {
-            status = "服务地址无效"; details = "请输入 HTTPS 地址，或本机 HTTP 地址。"; completion?(false, details); return
+            status = "连接地址无效"; details = "请检查地址后重试。"; completion?(false, details); return
         }
         let trimmedURL = url.absoluteString
         let token = (pairingToken ?? deviceToken).trimmingCharacters(in: .whitespacesAndNewlines)
         guard token.range(of: "^[A-Za-z0-9_-]{32,256}$", options: .regularExpression) != nil else {
-            status = "设备令牌无效"; details = "请在工作台重新创建设备。"; completion?(false, details); return
+            status = "连接凭证无效"; details = "请在工作台重新连接电脑。"; completion?(false, details); return
         }
-        guard !running, !busy else { completion?(false, "请先停止本机执行器。"); return }
-        guard FileManager.default.fileExists(atPath: agentURL.path) else { status = "执行器缺失"; details = "请重新安装客户端。"; completion?(false, details); return }
+        guard !running, !busy else { completion?(false, "请先停止本机连接。"); return }
+        guard FileManager.default.fileExists(atPath: agentURL.path) else { status = "无法连接"; details = "应用文件不完整，请重新安装。"; completion?(false, details); return }
         busy = true
         let child = command("configure")
         let input = Pipe(), output = Pipe()
@@ -97,8 +97,8 @@ final class AgentModel: ObservableObject {
                 let result = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
                 DispatchQueue.main.async {
                     self.busy = false
-                    self.status = ok ? "设备已配置" : "配置失败"
-                    self.details = (result?["message"] as? String) ?? (ok ? "可以启动本地执行器。" : "请核对地址和设备令牌。")
+                    self.status = ok ? "电脑已连接" : "连接失败"
+                    self.details = ok ? "现在可以核对百家号账号。" : ((result?["message"] as? String) ?? "请检查网络和连接信息后重试。")
                     if ok {
                         self.serverURL = trimmedURL
                         self.configuredURL = url
@@ -108,7 +108,7 @@ final class AgentModel: ObservableObject {
                 }
             }
         } catch {
-            busy = false; deviceToken = ""; status = "无法启动执行器"; details = "请确认已安装 Node.js 20 或更高版本。"
+            busy = false; deviceToken = ""; status = "连接失败"; details = "应用所需组件无法启动，请检查安装情况。"
             completion?(false, details)
         }
     }
@@ -116,11 +116,11 @@ final class AgentModel: ObservableObject {
     func start() {
         guard process == nil, !busy else { return }
         guard let configured = configuredURL, let active = workbenchURL, configured == active else {
-            status = "需要设备配对"; details = "请在当前工作台创建设备并连接本机。"; return
+            status = "尚未连接"; details = "请在工作台中连接这台电脑。"; return
         }
-        guard FileManager.default.fileExists(atPath: agentURL.path) else { status = "执行器缺失"; details = "请重新安装客户端。"; return }
+        guard FileManager.default.fileExists(atPath: agentURL.path) else { status = "无法连接"; details = "应用文件不完整，请重新安装。"; return }
         refreshEgo()
-        guard egoStatus == "已安装" else { status = "未检测到 ego lite"; details = "请先安装并打开 ego lite。"; return }
+        guard egoStatus == "已安装" else { status = "需要安装 ego lite"; details = "请先安装并打开 ego lite。"; return }
         let child = command("run"), output = Pipe()
         child.standardOutput = output
         child.standardError = FileHandle.nullDevice
@@ -136,25 +136,25 @@ final class AgentModel: ObservableObject {
                 guard let self else { return }
                 self.outputPipe?.fileHandleForReading.readabilityHandler = nil
                 self.process = nil; self.outputPipe = nil; self.running = false
-                if child.terminationStatus != 0 { self.status = "执行器已停止"; self.details = "请检查本机环境并重新启动。" }
+                if child.terminationStatus != 0 { self.status = "连接已停止"; self.details = "请检查网络并重试。" }
                 else { self.status = "已停止" }
             }
         }
         do {
             try child.run(); process = child; outputPipe = output; running = true
-            status = "正在连接"; details = "正在启动本地执行器。"
+            status = "正在连接"; details = "请稍候。"
         } catch {
             output.fileHandleForReading.readabilityHandler = nil
-            status = "无法启动执行器"; details = "请确认已安装 Node.js 20 或更高版本。"
+            status = "连接失败"; details = "应用所需组件无法启动，请检查安装情况。"
         }
     }
 
     func identify() {
         guard process == nil, !busy else { return }
         guard let configured = configuredURL, let active = workbenchURL, configured == active else {
-            status = "需要设备配对"; details = "请在当前工作台创建设备并连接本机。"; return
+            status = "尚未连接"; details = "请在工作台中连接这台电脑。"; return
         }
-        guard FileManager.default.fileExists(atPath: agentURL.path) else { status = "执行器缺失"; details = "请重新安装客户端。"; return }
+        guard FileManager.default.fileExists(atPath: agentURL.path) else { status = "无法核对账号"; details = "应用文件不完整，请重新安装。"; return }
         busy = true; status = "正在核验账号"; details = "正在读取本机已登录的百家号身份。"
         let child = command("identify"), output = Pipe()
         child.standardInput = FileHandle.nullDevice
@@ -168,12 +168,12 @@ final class AgentModel: ObservableObject {
                 let result = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
                 DispatchQueue.main.async {
                     self.busy = false
-                    self.status = child.terminationStatus == 0 ? "账号待确认" : "账号核验失败"
+                    self.status = child.terminationStatus == 0 ? "账号待确认" : "账号核对失败"
                     self.details = (result?["message"] as? String) ?? "请检查浏览器登录状态。"
                 }
             }
         } catch {
-            busy = false; status = "无法启动执行器"; details = "请确认已安装 Node.js 20 或更高版本。"
+            busy = false; status = "账号核对失败"; details = "应用所需组件无法启动，请检查安装情况。"
         }
     }
 
@@ -184,9 +184,16 @@ final class AgentModel: ObservableObject {
             guard let data = line.data(using: .utf8),
                   let event = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                   let state = event["state"] as? String else { continue }
-            let names = ["starting": "正在连接", "connected": "已连接", "idle": "等待任务", "paused": "自动发布未启用", "running": "正在执行", "preparing": "正在准备", "identity_required": "账号身份待验证", "identity_verification_unavailable": "账号身份待验证", "browser_unavailable": "浏览器不可用", "offline": "服务离线", "device_revoked": "设备已撤销", "unknown": "结果待核实", "confirmed": "平台已确认提交", "failed": "准备失败", "stopped": "已停止", "error": "执行异常"]
+            let names = ["starting": "正在连接", "connected": "已连接", "idle": "已连接", "paused": "已连接", "running": "正在处理", "preparing": "正在准备", "identity_required": "请核对账号", "identity_verification_unavailable": "请核对账号", "browser_unavailable": "登录工具不可用", "offline": "连接中断", "device_revoked": "电脑连接已取消", "unknown": "结果待核实", "confirmed": "平台已确认提交", "failed": "准备失败", "stopped": "已停止", "error": "操作失败"]
             status = names[state] ?? state
-            details = (event["message"] as? String) ?? ""
+            switch state {
+            case "paused": details = "这台电脑已连接。"
+            case "identity_required", "identity_verification_unavailable": details = "请先登录百家号并核对账号。"
+            case "browser_unavailable": details = "请打开 ego lite 后重试。"
+            case "offline": details = "请检查网络，连接会自动恢复。"
+            case "device_revoked": details = "请在工作台中重新连接这台电脑。"
+            default: details = (event["message"] as? String) ?? ""
+            }
             events.insert("\(Date.now.formatted(date: .omitted, time: .shortened))  \(status)", at: 0)
             if events.count > 20 { events.removeLast() }
         }
@@ -194,7 +201,7 @@ final class AgentModel: ObservableObject {
 
     func stop() {
         guard let process, process.isRunning else { return }
-        status = "正在停止"; details = "等待当前操作结束。"
+        status = "正在停止"; details = "请稍候。"
         process.terminate()
     }
 
@@ -204,11 +211,11 @@ final class AgentModel: ObservableObject {
 
     func connectWorkbench() {
         guard let url = canonicalServiceURL(serverURL) else {
-            workbenchError = "请输入 HTTPS 服务地址，或本机 HTTP 地址。"
+            workbenchError = "连接地址无效，请检查后重试。"
             return
         }
         if (running || busy), let current = workbenchURL, url != current {
-            workbenchError = "切换服务前请先停止本机执行器。"
+            workbenchError = "切换前请先停止本机连接。"
             return
         }
         workbenchError = ""
@@ -222,7 +229,7 @@ final class AgentModel: ObservableObject {
 
     func openEgo() {
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.citrolabs.ego.lite") else {
-            details = "未找到 ego lite 应用，请先安装。"
+            details = "请先安装 ego lite。"
             return
         }
         NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration()) { _, _ in }
@@ -314,7 +321,7 @@ struct Workbench: NSViewRepresentable {
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             if (error as NSError).code == NSURLErrorCancelled { return }
-            model.workbenchError = "无法连接工作台，请检查服务地址和网络。"
+            model.workbenchError = "工作台暂时无法打开，请检查网络后重试。"
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { model.workbenchError = "" }
@@ -386,23 +393,21 @@ struct ContentView: View {
                 Image(systemName: "doc.text.fill").foregroundStyle(.teal)
                 Text("百家号内容工作台").font(.headline)
                 Spacer()
-                Circle().fill(model.running ? Color.green : Color.gray).frame(width: 7, height: 7)
-                Text(model.status).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                Text("自动发布暂未开放").font(.callout).foregroundStyle(.secondary).lineLimit(1)
                 Button { reload += 1 } label: { Image(systemName: "arrow.clockwise") }.help("刷新工作台")
-                Button { showConnection = true } label: { Image(systemName: "gearshape") }.help("本机连接设置")
+                Button { showConnection = true } label: { Image(systemName: "gearshape") }.help("账号与连接")
             }.padding(.horizontal, 18).padding(.vertical, 10)
             Divider()
             if model.workbenchURL == nil {
                 VStack(spacing: 14) {
                     Image(systemName: "desktopcomputer").font(.system(size: 30)).foregroundStyle(.teal)
-                    Text("连接工作台").font(.title2.weight(.semibold))
-                    Text("设置服务地址后，在应用中管理文章和发布任务。").foregroundStyle(.secondary)
-                    Button("设置连接") { showConnection = true }.buttonStyle(.borderedProminent).tint(.teal)
+                    Text("工作台暂时无法打开").font(.title2.weight(.semibold))
+                    Button("检查连接") { showConnection = true }.buttonStyle(.borderedProminent).tint(.teal)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 VStack(spacing: 0) {
                     if !model.workbenchError.isEmpty {
-                        HStack { Image(systemName: "exclamationmark.triangle"); Text(model.workbenchError); Spacer(); Button("连接设置") { showConnection = true } }
+                        HStack { Image(systemName: "exclamationmark.triangle"); Text(model.workbenchError); Spacer(); Button("检查连接") { showConnection = true } }
                             .font(.callout).padding(10).background(Color.orange.opacity(0.13))
                     }
                     Workbench(model: model, reload: reload)
@@ -411,7 +416,7 @@ struct ContentView: View {
         }
         .frame(minWidth: 720, minHeight: 560)
         .sheet(isPresented: $showConnection) {
-            ConnectionSettings(model: model).frame(width: 560, height: 580)
+            ConnectionSettings(model: model).frame(width: 520, height: 560)
         }
         .onAppear { model.refreshEgo() }
         .onDisappear { model.stop() }
@@ -421,50 +426,74 @@ struct ContentView: View {
 struct ConnectionSettings: View {
     @ObservedObject var model: AgentModel
     @Environment(\.dismiss) private var dismiss
+    @State private var showAdvanced = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("本机连接").font(.title2.weight(.semibold)); Spacer()
+                Text("账号与连接").font(.title2.weight(.semibold)); Spacer()
                 Button { dismiss() } label: { Image(systemName: "xmark") }.help("关闭")
             }
-            HStack {
-                Circle().fill(model.running ? Color.green : Color.gray).frame(width: 7, height: 7)
-                Text(model.status).fontWeight(.medium); Spacer()
-                Button(model.running ? "停止" : "启动") { model.running ? model.stop() : model.start() }
-                    .buttonStyle(.borderedProminent).tint(model.running ? .gray : .teal).disabled(model.busy)
-            }
-            Text(model.details).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Text("ego lite"); Spacer(); Text(model.egoStatus).foregroundStyle(.secondary)
-                Button("重新检测") { model.refreshEgo() }
-                if model.egoStatus == "已安装" { Button("打开") { model.openEgo() } }
-                if model.egoStatus == "未检测到" { Button("下载") { model.openEgoDownload() } }
-            }
-            Divider()
-            Text("服务地址").fontWeight(.medium)
-            HStack {
-                TextField("https://example.com", text: $model.serverURL).textFieldStyle(.roundedBorder).disabled(model.running || model.busy)
-                Button("连接") { model.connectWorkbench(); if model.workbenchError.isEmpty { dismiss() } }.disabled(model.busy || model.running)
-            }
-            if !model.workbenchError.isEmpty { Text(model.workbenchError).font(.caption).foregroundStyle(.red) }
-            Text("设备令牌").fontWeight(.medium)
-            SecureField("输入工作台生成的设备令牌", text: $model.deviceToken).textFieldStyle(.roundedBorder).disabled(model.running || model.busy)
-            HStack {
-                Button("保存设备配置") { model.configure() }.disabled(model.running || model.busy)
-                Button("核验登录身份") { model.identify() }.disabled(model.running || model.busy)
-            }
-            Text("自动发布尚未开放。电脑需保持开机联网并运行 ego lite。")
-                .font(.caption).foregroundStyle(.secondary)
-            Divider()
-            HStack { Text("本机活动").font(.headline); Spacer(); Text("最近 20 条").font(.caption).foregroundStyle(.secondary) }
             ScrollView {
-                if model.events.isEmpty { Text("暂无活动").foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading) }
-                else { ForEach(Array(model.events.enumerated()), id: \.offset) { _, event in
-                    Text(event).font(.callout).frame(maxWidth: .infinity, alignment: .leading)
-                } }
+                VStack(alignment: .leading, spacing: 16) {
+                    Divider()
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "desktopcomputer").foregroundStyle(.teal).frame(width: 22)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("这台电脑").fontWeight(.medium)
+                            Text(model.details).font(.callout).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    Divider()
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "person.crop.circle").foregroundStyle(.teal).frame(width: 22)
+                        VStack(alignment: .leading, spacing: 9) {
+                            Text("百家号账号").fontWeight(.medium)
+                            HStack {
+                                if model.egoStatus == "已安装" {
+                                    Button("打开 ego lite") { model.openEgo() }
+                                    Button("核对账号") { model.identify() }
+                                        .disabled(model.running || model.busy || model.configuredURL != model.workbenchURL)
+                                    if model.running { Button("停止连接") { model.stop() } }
+                                } else {
+                                    Button("安装 ego lite") { model.openEgoDownload() }
+                                    Button("重新检查") { model.refreshEgo() }
+                                }
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    Text("自动发布暂未开放。")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Divider()
+                    DisclosureGroup("更多设置", isExpanded: $showAdvanced) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack {
+                                Text("连接状态"); Spacer(); Text(model.status).foregroundStyle(.secondary)
+                                Button(model.running ? "停止连接" : "启动连接") { model.running ? model.stop() : model.start() }
+                                    .disabled(model.busy)
+                            }
+                            Text("服务地址").fontWeight(.medium)
+                            HStack {
+                                TextField("https://example.com", text: $model.serverURL).textFieldStyle(.roundedBorder).disabled(model.running || model.busy)
+                                Button("连接") { model.connectWorkbench(); if model.workbenchError.isEmpty { dismiss() } }.disabled(model.busy || model.running)
+                            }
+                            if !model.workbenchError.isEmpty { Text(model.workbenchError).font(.caption).foregroundStyle(.red) }
+                            Text("手动连接凭证").fontWeight(.medium)
+                            SecureField("输入连接凭证", text: $model.deviceToken).textFieldStyle(.roundedBorder).disabled(model.running || model.busy)
+                            Button("保存连接") { model.configure() }.disabled(model.running || model.busy)
+                            if !model.events.isEmpty {
+                                Text("最近活动").fontWeight(.medium)
+                                ForEach(Array(model.events.prefix(5).enumerated()), id: \.offset) { _, event in
+                                    Text(event).font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                        }.padding(.top, 12)
+                    }
+                }.padding(.vertical, 16)
             }
-            Spacer(minLength: 0)
         }.padding(22).onAppear { model.refreshEgo() }
     }
 }

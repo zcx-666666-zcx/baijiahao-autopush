@@ -44,22 +44,21 @@ $root = New-Object System.Windows.Forms.TableLayoutPanel
 $root.Dock = 'Fill'
 $root.Padding = New-Object System.Windows.Forms.Padding(24)
 $root.ColumnCount = 1
-$root.RowCount = 9
+$root.RowCount = 7
+$root.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 50))) | Out-Null
+$root.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 62))) | Out-Null
 $root.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 50))) | Out-Null
 $root.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 52))) | Out-Null
-$root.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 34))) | Out-Null
-$root.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 50))) | Out-Null
-$root.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 34))) | Out-Null
-$root.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 50))) | Out-Null
-$root.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 48))) | Out-Null
-$root.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 48))) | Out-Null
+$root.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 46))) | Out-Null
+$advancedRow = New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 0)
+$root.RowStyles.Add($advancedRow) | Out-Null
 $root.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 100))) | Out-Null
 $tabs = New-Object System.Windows.Forms.TabControl
 $tabs.Dock = 'Fill'
 $workspaceTab = New-Object System.Windows.Forms.TabPage
 $workspaceTab.Text = '内容工作台'
 $settingsTab = New-Object System.Windows.Forms.TabPage
-$settingsTab.Text = '本机设备'
+$settingsTab.Text = '本机连接'
 $tabs.TabPages.Add($workspaceTab)
 $tabs.TabPages.Add($settingsTab)
 $form.Controls.Add($tabs)
@@ -73,74 +72,94 @@ $browser.CreationProperties = $creation
 $workspaceTab.Controls.Add($browser)
 
 $heading = New-Object System.Windows.Forms.Label
-$heading.Text = '百家号内容工作台'
+$heading.Text = '本机连接'
 $heading.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 17, [System.Drawing.FontStyle]::Bold)
 $heading.Dock = 'Fill'
 $root.Controls.Add($heading, 0, 0)
 
 $status = New-Object System.Windows.Forms.Label
-$status.Text = '尚未启动。自动发布尚未开放。'
+$status.Text = '自动发布暂未开放。'
 $status.ForeColor = [System.Drawing.Color]::FromArgb(45, 89, 87)
 $status.Dock = 'Fill'
 $root.Controls.Add($status, 0, 1)
 
-$urlLabel = New-Object System.Windows.Forms.Label
-$urlLabel.Text = '服务地址'
-$urlLabel.Dock = 'Fill'
-$root.Controls.Add($urlLabel, 0, 2)
-$urlInput = New-Object System.Windows.Forms.TextBox
-$urlInput.Dock = 'Top'
-$root.Controls.Add($urlInput, 0, 3)
-
-$tokenLabel = New-Object System.Windows.Forms.Label
-$tokenLabel.Text = '设备令牌'
-$tokenLabel.Dock = 'Fill'
-$root.Controls.Add($tokenLabel, 0, 4)
-$tokenInput = New-Object System.Windows.Forms.TextBox
-$tokenInput.UseSystemPasswordChar = $true
-$tokenInput.Dock = 'Top'
-$root.Controls.Add($tokenInput, 0, 5)
-
 $actions = New-Object System.Windows.Forms.FlowLayoutPanel
 $actions.Dock = 'Fill'
-$root.Controls.Add($actions, 0, 6)
-$save = New-Object System.Windows.Forms.Button
-$save.Text = '保存设备配置'
-$save.AutoSize = $true
-$actions.Controls.Add($save)
+$root.Controls.Add($actions, 0, 2)
 $identify = New-Object System.Windows.Forms.Button
-$identify.Text = '核验登录身份'
+$identify.Text = '确认百家号'
 $identify.AutoSize = $true
 $actions.Controls.Add($identify)
 $toggle = New-Object System.Windows.Forms.Button
-$toggle.Text = '启动'
+$toggle.Text = '启动连接'
 $toggle.AutoSize = $true
 $actions.Controls.Add($toggle)
-$open = New-Object System.Windows.Forms.Button
-$open.Text = '连接工作台'
-$open.AutoSize = $true
-$actions.Controls.Add($open)
+$check = New-Object System.Windows.Forms.Button
+$check.Text = '检查浏览器'
+$check.AutoSize = $true
+$actions.Controls.Add($check)
 
 $dependency = New-Object System.Windows.Forms.Label
-$dependency.Text = '正在检查本机依赖...'
+$dependency.Text = '正在检查浏览器...'
 $dependency.Dock = 'Fill'
-$root.Controls.Add($dependency, 0, 7)
-$activity = New-Object System.Windows.Forms.ListBox
-$activity.Dock = 'Fill'
-$activity.IntegralHeight = $false
-$root.Controls.Add($activity, 0, 8)
+$root.Controls.Add($dependency, 0, 3)
+
+$advancedToggle = New-Object System.Windows.Forms.Button
+$advancedToggle.Text = '高级设置'
+$advancedToggle.AutoSize = $true
+$advancedToggle.Anchor = 'Left'
+$root.Controls.Add($advancedToggle, 0, 4)
+
+$advanced = New-Object System.Windows.Forms.TableLayoutPanel
+$advanced.Dock = 'Fill'
+$advanced.ColumnCount = 1
+$advanced.RowCount = 5
+$advanced.Visible = $false
+$advanced.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 28))) | Out-Null
+$advanced.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 42))) | Out-Null
+$advanced.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 28))) | Out-Null
+$advanced.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 42))) | Out-Null
+$advanced.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 50))) | Out-Null
+$root.Controls.Add($advanced, 0, 5)
+
+$urlLabel = New-Object System.Windows.Forms.Label
+$urlLabel.Text = '服务地址'
+$urlLabel.Dock = 'Fill'
+$advanced.Controls.Add($urlLabel, 0, 0)
+$urlInput = New-Object System.Windows.Forms.TextBox
+$urlInput.Dock = 'Top'
+$advanced.Controls.Add($urlInput, 0, 1)
+$tokenLabel = New-Object System.Windows.Forms.Label
+$tokenLabel.Text = '设备凭证'
+$tokenLabel.Dock = 'Fill'
+$advanced.Controls.Add($tokenLabel, 0, 2)
+$tokenInput = New-Object System.Windows.Forms.TextBox
+$tokenInput.UseSystemPasswordChar = $true
+$tokenInput.Dock = 'Top'
+$advanced.Controls.Add($tokenInput, 0, 3)
+$advancedActions = New-Object System.Windows.Forms.FlowLayoutPanel
+$advancedActions.Dock = 'Fill'
+$advanced.Controls.Add($advancedActions, 0, 4)
+$save = New-Object System.Windows.Forms.Button
+$save.Text = '保存连接'
+$save.AutoSize = $true
+$advancedActions.Controls.Add($save)
+$open = New-Object System.Windows.Forms.Button
+$open.Text = '打开工作台'
+$open.AutoSize = $true
+$advancedActions.Controls.Add($open)
 
 $tooltip = New-Object System.Windows.Forms.ToolTip
-$tooltip.SetToolTip($tokenInput, '令牌只在设备创建时显示。配置完成后无需再次输入。')
-$tooltip.SetToolTip($identify, '读取本机 ego lite 中登录的百家号身份候选。')
+$tooltip.SetToolTip($tokenInput, '一般情况下无需填写。')
+$tooltip.SetToolTip($identify, '检查已登录的百家号。')
 
 function Refresh-Dependencies {
     $nodeCommand = Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     $egoCommand = Get-Command ego-browser.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     $script:node = if ($nodeCommand) { $nodeCommand.Source } else { $null }
-    $nodeText = if ($nodeCommand) { '已检测到 Node.js' } else { '未检测到 Node.js 20+' }
-    $egoText = if ($egoCommand) { '已检测到 ego lite 控制程序' } else { '未检测到 ego lite 控制程序' }
-    $dependency.Text = "$nodeText；$egoText"
+    if (-not $nodeCommand) { $dependency.Text = '客户端缺少运行组件，请重新安装。' }
+    elseif (-not $egoCommand) { $dependency.Text = '请先安装并打开 ego lite。' }
+    else { $dependency.Text = '已找到 ego lite。' }
 }
 
 function Set-Controls {
@@ -152,22 +171,23 @@ function Set-Controls {
     $urlInput.Enabled = -not $running
     $tokenInput.Enabled = -not $running
     $open.Enabled = -not $running
-    $toggle.Text = if ($running -and $script:mode -eq 'run') { '停止' } else { '启动' }
+    $toggle.Text = if ($running -and $script:mode -eq 'run') { '停止连接' } else { '启动连接' }
     $toggle.Enabled = ((-not $running) -and $matched) -or $script:mode -eq 'run'
 }
 
 function Add-Status($event) {
     if (-not $event -or -not $event.state) { return }
-    if ($event.message -is [string]) { $status.Text = $event.message }
-    $names = @{
-        configured = '设备已配置'; identity_pending = '等待账号确认'; identity_required = '等待身份核验';
-        browser_unavailable = '浏览器不可用'; offline = '服务连接失败'; device_revoked = '设备已撤销';
-        paused = '自动发布未开放'; stopped = '已停止'; error = '操作失败'
+    $messages = @{
+        configured = '已准备好。自动发布暂未开放。'; identity_required = '请先确认百家号。';
+        browser_unavailable = '请先打开 ego lite。'; offline = '无法连接，请检查网络。';
+        device_revoked = '本机连接已失效，请重新连接。'; paused = '本机已连接。自动发布暂未开放。';
+        stopped = '连接已停止。自动发布暂未开放。'; error = '操作未完成，请重试。'
     }
-    $name = $names[[string]$event.state]
-    if (-not $name) { $name = '状态已更新' }
-    $activity.Items.Insert(0, ('{0:HH:mm}  {1}' -f (Get-Date), $name))
-    while ($activity.Items.Count -gt 20) { $activity.Items.RemoveAt($activity.Items.Count - 1) }
+    if ($event.state -eq 'identity_pending' -and $event.message -is [string]) {
+        $tail = [regex]::Match($event.message, '\d{4}')
+        $status.Text = if ($tail.Success) { "已找到百家号（尾号 $($tail.Value)），请在工作台确认。" } else { '请在工作台确认百家号。' }
+    }
+    elseif ($messages[[string]$event.state]) { $status.Text = $messages[[string]$event.state] }
 }
 
 function Resolve-WorkspaceUri([string]$value) {
@@ -203,12 +223,12 @@ function Start-Agent([string]$mode, [string]$inputJson = '') {
     if ($script:process) { return }
     if ($mode -in @('identify', 'run') -and (-not $script:workspaceUri -or -not $script:configuredWorkspaceUri -or
         -not [string]::Equals($script:workspaceUri.AbsoluteUri, $script:configuredWorkspaceUri.AbsoluteUri, [StringComparison]::Ordinal))) {
-        $status.Text = '当前工作台与本机设备配置不一致，请先在当前工作台重新配对设备。'
+        $status.Text = '请先在工作台连接这台电脑。'
         return
     }
     Refresh-Dependencies
     if (-not $script:node -or -not (Test-Path -LiteralPath $script:agent -PathType Leaf)) {
-        $status.Text = '请安装 Node.js 20 或更新版本，并确认本机执行器文件完整。'
+        $status.Text = '客户端缺少运行组件，请重新安装。'
         return
     }
     $start = New-Object System.Diagnostics.ProcessStartInfo
@@ -231,12 +251,12 @@ function Start-Agent([string]$mode, [string]$inputJson = '') {
         $script:outputTask = $child.StandardOutput.ReadLineAsync()
         if ($mode -eq 'configure') { $child.StandardInput.Write($inputJson) }
         $child.StandardInput.Close()
-        $status.Text = if ($mode -eq 'identify') { '正在核验登录身份...' } elseif ($mode -eq 'configure') { '正在连接设备...' } else { '正在启动本机执行器...' }
+        $status.Text = if ($mode -eq 'identify') { '正在确认百家号...' } elseif ($mode -eq 'configure') { '正在连接...' } else { '正在启动连接...' }
         Set-Controls
     } catch {
         $child.Dispose()
         $script:process = $null
-        $status.Text = '无法启动本机执行器，请检查 Node.js 和文件路径。'
+        $status.Text = '无法启动，请检查客户端后重试。'
         Set-Controls
     }
 }
@@ -263,23 +283,29 @@ $timer.Add_Tick({
                 $script:pendingConfiguredUri = $null
                 Complete-BridgePair ($exitCode -eq 0)
             }
-            if ($exitCode -ne 0) { $status.Text = '执行器已停止，请检查本机依赖和设备连接。' }
-            elseif ($script:mode -eq 'run') { $status.Text = '本机执行器已停止。' }
+            if ($exitCode -ne 0) { $status.Text = '操作未完成，请检查连接后重试。' }
+            elseif ($script:mode -eq 'run') { $status.Text = '连接已停止。自动发布暂未开放。' }
             $script:mode = ''
             Set-Controls
         }
     } catch {
-        $status.Text = '读取客户端状态失败，请重新启动客户端。'
+        $status.Text = '连接出现问题，请重新打开客户端。'
     }
 })
 $timer.Start()
 
+$advancedToggle.Add_Click({
+    $advanced.Visible = -not $advanced.Visible
+    $advancedRow.Height = if ($advanced.Visible) { 190 } else { 0 }
+    $advancedToggle.Text = if ($advanced.Visible) { '收起高级设置' } else { '高级设置' }
+})
+$check.Add_Click({ Refresh-Dependencies })
 $save.Add_Click({
     $url = $urlInput.Text.Trim()
     $token = $tokenInput.Text.Trim()
-    if (-not $url -or -not $token) { $status.Text = '请输入服务地址和工作台提供的设备令牌。'; return }
+    if (-not $url -or -not $token) { $status.Text = '请填写服务地址和设备凭证。'; return }
     $script:pendingConfiguredUri = Resolve-WorkspaceUri $url
-    if (-not $script:pendingConfiguredUri) { $status.Text = '请输入有效的 HTTPS 服务地址或本机回环地址。'; return }
+    if (-not $script:pendingConfiguredUri) { $status.Text = '服务地址无效，请检查后重试。'; return }
     $payload = @{ url = $url; token = $token } | ConvertTo-Json -Compress
     $tokenInput.Clear()
     Start-Agent 'configure' $payload
@@ -299,7 +325,7 @@ $open.Add_Click({
     $browser.Source = $uri
     Set-Controls
     if (-not $script:configuredWorkspaceUri -or -not [string]::Equals($uri.AbsoluteUri, $script:configuredWorkspaceUri.AbsoluteUri, [StringComparison]::Ordinal)) {
-        $status.Text = '当前工作台与本机设备配置不一致，请先在当前工作台重新配对设备。'
+        $status.Text = '请先在工作台连接这台电脑。'
     }
     $tabs.SelectedTab = $workspaceTab
 })
@@ -319,7 +345,7 @@ if (Test-Path -LiteralPath $configPath -PathType Leaf) {
         $saved = [System.Text.Encoding]::UTF8.GetString($plain) | ConvertFrom-Json
         if ($saved.url -is [string]) {
             $script:configuredWorkspaceUri = Resolve-WorkspaceUri $saved.url
-            if ($script:configuredWorkspaceUri) { $urlInput.Text = $script:configuredWorkspaceUri.AbsoluteUri; $status.Text = '已读取设备配置，可以启动执行器。' }
+            if ($script:configuredWorkspaceUri) { $urlInput.Text = $script:configuredWorkspaceUri.AbsoluteUri; $status.Text = '已准备好。自动发布暂未开放。' }
         }
         [Array]::Clear($plain, 0, $plain.Length)
         $saved = $null
@@ -364,6 +390,6 @@ $browser.Add_CoreWebView2InitializationCompleted({
 $form.Add_Shown({
     $uri = Resolve-WorkspaceUri $urlInput.Text
     if ($uri) { $script:workspaceUri = $uri; $browser.Source = $uri; Set-Controls }
-    else { $tabs.SelectedTab = $settingsTab; $status.Text = '请先填写服务地址并连接工作台。' }
+    else { $tabs.SelectedTab = $settingsTab; $status.Text = '暂时无法打开工作台，请检查连接设置。' }
 })
 [void]$form.ShowDialog()
