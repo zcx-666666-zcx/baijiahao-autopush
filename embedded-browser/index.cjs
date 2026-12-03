@@ -6,7 +6,8 @@ const { app, WebContentsView, session } = require('electron');
 const { createEgoTransport } = require('./ego-transport.cjs');
 const { createEditorTransport } = require('./editor-transport.cjs');
 
-const START_URL = 'https://baijiahao.baidu.com/';
+// The homepage redirects signed-out users to HTTP; use its HTTPS entry directly.
+const START_URL = 'https://baijiahao.baidu.com/pcui/register/index';
 const IDENTIFIER = /^[A-Za-z0-9_-]{1,128}$/;
 let sdkBusy = false;
 
