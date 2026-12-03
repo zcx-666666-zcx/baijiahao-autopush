@@ -18,7 +18,8 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from backend.models import Account, AccountDevice, ActiveIdentityLock, Article, Asset, AuthSession, Base, DATA_DIR, Device, GenerationPlan, GenerationRun, Job, JobDevice, PublicationIdentityClaim, SessionLocal, UnknownRecovery, User, engine, now
+from backend.models import Account, AccountDevice, AccountDeviceLink, AccountIdentity, ActiveIdentityLock, Article, Asset, AuthSession, Base, DATA_DIR, DesktopIdentityCandidate, DesktopInstallation, Device, GenerationPlan, GenerationRun, Job, JobDevice, PublicationIdentityClaim, SchemaMigration, SessionLocal, UnknownRecovery, User, engine, now
+from backend.migrations.multi_device import VERSION as MULTI_DEVICE_MIGRATION_VERSION
 
 
 app = FastAPI(title="百家号助手")
@@ -190,6 +191,24 @@ class IdentityInput(BaseModel):
     display_name: str = Field(default="", max_length=255)
 
 
+class DesktopInstallationInput(BaseModel):
+    installation_id: str = Field(min_length=22, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+    name: str = Field(min_length=1, max_length=100)
+
+
+class DesktopIdentityInput(BaseModel):
+    kind: str = Field(pattern=r"^baijiahao_id_sha256_v1$")
+    value: str = Field(pattern=r"^[a-f0-9]{64}$")
+    display_name: str = Field(pattern=r"^百家号 ID 尾号 \d{4}$")
+
+
+class DesktopIdentityConfirmation(BaseModel):
+    candidate_revision: str = Field(min_length=43, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+    account_id: str | None = Field(default=None, min_length=1, max_length=80, pattern=r"^[A-Za-z0-9_-]+$")
+    label: str = Field(default="", max_length=100)
+    reviewed: bool = False
+
+
 class JobInput(BaseModel):
     article_id: str
     account_id: str
@@ -267,6 +286,16 @@ def health():
     return {"ok": True}
 
 
+def registration_enabled() -> bool:
+    return os.getenv("REGISTRATION_ENABLED", "false").lower() == "true"
+
+
+@app.get("/api/auth/settings")
+def auth_settings(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return {"registration_enabled": registration_enabled()}
+
+
 def new_session(db, user):
     token = secrets.token_urlsafe(48)
     db.add(AuthSession(token_hash=hashlib.sha256(token.encode()).hexdigest(), user_id=user.id,
@@ -277,7 +306,7 @@ def new_session(db, user):
 
 @app.post("/api/auth/register", status_code=201)
 def register(data: Credentials, db: Session = Depends(db_session)):
-    if os.getenv("REGISTRATION_ENABLED", "false").lower() != "true":
+    if not registration_enabled():
         raise HTTPException(403, "当前未开放注册")
     if db.scalar(select(func.count()).select_from(User)) >= int(os.getenv("MAX_USERS", "20")):
         raise HTTPException(403, "当前注册名额已满")
@@ -321,6 +350,7 @@ def me(user: User = Depends(current_user)):
 
 @app.post("/api/auth/logout")
 def logout(authorization: str | None = Header(default=None), user: User = Depends(current_user), db: Session = Depends(db_session)):
+    lock_desktop_user(db, user)
     session = db.get(AuthSession, hashlib.sha256(bearer(authorization).encode()).hexdigest())
     if session:
         db.delete(session)
@@ -553,11 +583,25 @@ def asset_content(asset_id: str, user: User = Depends(current_user), db: Session
 
 @app.get("/api/accounts")
 def list_accounts(user: User = Depends(current_user), db: Session = Depends(db_session)):
+    if multi_device_enabled():
+        require_multi_device(db)
+        result = []
+        for account in db.scalars(select(Account).where(Account.user_id == user.id).order_by(Account.created_at)):
+            identity = db.scalar(select(AccountIdentity).where(AccountIdentity.account_id == account.id,
+                                 AccountIdentity.user_id == user.id))
+            item = public_account(account)
+            if identity:
+                item["identity_verified"] = True
+                item["identity"] = {"kind": identity.identity_kind, "value": identity.identity_value,
+                                    "display_name": identity.identity_name}
+            result.append(item)
+        return result
     return [public_account(a, db.get(AccountDevice, a.id)) for a in db.scalars(select(Account).where(Account.user_id == user.id).order_by(Account.created_at))]
 
 
 @app.post("/api/accounts", status_code=201)
 def create_account(data: AccountInput, user: User = Depends(current_user), db: Session = Depends(db_session)):
+    require_legacy_binding_writes()
     if db.scalar(select(func.count()).select_from(Account).where(Account.user_id == user.id)) >= 10:
         raise HTTPException(429, "账号数量已达上限")
     if not data.label.strip():
@@ -571,6 +615,205 @@ def create_account(data: AccountInput, user: User = Depends(current_user), db: S
 def public_device(device):
     return {"id": device.id, "name": device.name, "revoked": device.revoked,
             "created_at": iso(device.created_at), "last_seen_at": iso(device.last_seen_at) if device.last_seen_at else None}
+
+
+def multi_device_enabled():
+    return os.getenv("DESKTOP_MULTI_DEVICE_ENABLED", "false").lower() == "true"
+
+
+def require_legacy_binding_writes():
+    if multi_device_enabled():
+        raise HTTPException(503, "旧版账号连接接口已停用，请更新客户端")
+
+
+def require_multi_device(db):
+    if not multi_device_enabled():
+        raise HTTPException(503, "本机账号连接暂未开放")
+    if not db.get(SchemaMigration, MULTI_DEVICE_MIGRATION_VERSION):
+        raise HTTPException(503, "本机账号连接尚未完成数据迁移")
+
+
+def lock_desktop_user(db, user, authorization=None):
+    # Serializes this user's registration and identity changes on SQLite and PostgreSQL.
+    locked = db.execute(update(User).where(User.id == user.id).values(username=User.username))
+    if locked.rowcount != 1:
+        raise HTTPException(401, "登录已失效")
+    if authorization is not None:
+        session_hash = hashlib.sha256(bearer(authorization).encode()).hexdigest()
+        auth_session = db.scalar(select(AuthSession).where(AuthSession.token_hash == session_hash,
+                                 AuthSession.user_id == user.id, AuthSession.expires_at > now()).with_for_update())
+        if not auth_session:
+            raise HTTPException(401, "登录已失效")
+
+
+def desktop_token_hash(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43,128}", value):
+        raise HTTPException(401, "本机凭据无效，请重新连接")
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def authenticated_desktop(db, user, token_hash):
+    row = db.execute(
+        select(Device, DesktopInstallation).join(DesktopInstallation, DesktopInstallation.device_id == Device.id)
+        .where(Device.token_hash == token_hash, Device.user_id == user.id, Device.revoked.is_(False),
+               DesktopInstallation.user_id == user.id).with_for_update()
+    ).first()
+    if not row:
+        raise HTTPException(401, "本机凭据无效，请重新连接")
+    return row
+
+
+@app.post("/api/desktop/installation")
+def desktop_installation(data: DesktopInstallationInput, x_device_token: str | None = Header(default=None),
+                         authorization: str | None = Header(default=None),
+                         user: User = Depends(current_user), db: Session = Depends(db_session)):
+    require_multi_device(db)
+    token_hash = desktop_token_hash(x_device_token)
+    if not data.name.strip():
+        raise HTTPException(400, "本机名称无效")
+    lock_desktop_user(db, user, authorization)
+    require_multi_device(db)
+    existing = db.scalar(select(DesktopInstallation).where(
+        DesktopInstallation.user_id == user.id, DesktopInstallation.installation_id == data.installation_id
+    ).with_for_update())
+    device = db.scalar(select(Device).where(Device.token_hash == token_hash).with_for_update())
+    if existing:
+        if not device or device.id != existing.device_id or device.user_id != user.id or device.revoked:
+            raise HTTPException(401, "本机凭据无效，请重新连接")
+        return {"device_id": device.id}
+    if device:
+        if device.user_id != user.id or device.revoked or db.get(DesktopInstallation, device.id):
+            raise HTTPException(401, "本机凭据无效，请重新连接")
+    else:
+        if db.scalar(select(func.count()).select_from(Device).where(Device.user_id == user.id, Device.revoked.is_(False))) >= 10:
+            raise HTTPException(429, "本机连接数量已达上限")
+        device = Device(user_id=user.id, name=data.name.strip(), token_hash=token_hash)
+        db.add(device)
+    try:
+        db.flush()
+        db.add(DesktopInstallation(device_id=device.id, user_id=user.id, installation_id=data.installation_id))
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "本机连接状态已变化，请重试") from None
+    return {"device_id": device.id}
+
+
+@app.post("/api/desktop/installations/{device_id}/revoke")
+def desktop_revoke_installation(device_id: str, authorization: str | None = Header(default=None),
+                                user: User = Depends(current_user), db: Session = Depends(db_session)):
+    require_multi_device(db)
+    lock_desktop_user(db, user, authorization)
+    require_multi_device(db)
+    row = db.execute(select(Device, DesktopInstallation).join(
+        DesktopInstallation, DesktopInstallation.device_id == Device.id
+    ).where(Device.id == device_id, Device.user_id == user.id,
+            DesktopInstallation.user_id == user.id).with_for_update()).first()
+    if not row:
+        raise HTTPException(404, "本机连接不存在")
+    device, installation = row
+    device.revoked = True
+    installation.active_account_id = None
+    candidate = db.get(DesktopIdentityCandidate, device.id)
+    if candidate:
+        db.delete(candidate)
+    db.commit()
+    return {"revoked": True}
+
+
+@app.post("/api/desktop/identity/observe")
+def desktop_identity_observe(data: DesktopIdentityInput, x_device_token: str | None = Header(default=None),
+                             authorization: str | None = Header(default=None),
+                             user: User = Depends(current_user), db: Session = Depends(db_session)):
+    require_multi_device(db)
+    token_hash = desktop_token_hash(x_device_token)
+    lock_desktop_user(db, user, authorization)
+    require_multi_device(db)
+    device, installation = authenticated_desktop(db, user, token_hash)
+    if db.scalar(select(Job.id).join(JobDevice, JobDevice.job_id == Job.id).where(
+        JobDevice.device_id == device.id, Job.status.in_(("preparing", "submitting"))
+    ).limit(1)):
+        raise HTTPException(409, "本机任务尚未结束，请稍后再核对账号")
+    revision = secrets.token_urlsafe(32)
+    candidate = db.get(DesktopIdentityCandidate, device.id)
+    if candidate is None:
+        candidate = DesktopIdentityCandidate(device_id=device.id, user_id=user.id)
+        db.add(candidate)
+    elif candidate.user_id != user.id:
+        raise HTTPException(409, "本机账号状态异常，请先核对")
+    candidate.revision_hash = hashlib.sha256(revision.encode()).hexdigest()
+    candidate.identity_kind, candidate.identity_value, candidate.identity_name = data.kind, data.value, data.display_name
+    candidate.expires_at = now() + timedelta(minutes=10)
+    installation.active_account_id = None
+    match = db.scalar(select(AccountIdentity).where(AccountIdentity.user_id == user.id,
+                      AccountIdentity.identity_kind == data.kind, AccountIdentity.identity_value == data.value))
+    matched_account = db.scalar(select(Account).where(Account.id == match.account_id,
+                                Account.user_id == user.id)) if match else None
+    if match and not matched_account:
+        raise HTTPException(409, "账号归属异常，请先核对")
+    db.commit()
+    return {"candidate_revision": revision, "matched_account":
+            {"id": matched_account.id, "label": matched_account.label} if matched_account else None}
+
+
+@app.post("/api/desktop/identity/confirm")
+def desktop_identity_confirm(data: DesktopIdentityConfirmation, x_device_token: str | None = Header(default=None),
+                             authorization: str | None = Header(default=None),
+                             user: User = Depends(current_user), db: Session = Depends(db_session)):
+    require_multi_device(db)
+    if not data.reviewed:
+        raise HTTPException(400, "请先核对百家号身份")
+    token_hash = desktop_token_hash(x_device_token)
+    lock_desktop_user(db, user, authorization)
+    require_multi_device(db)
+    device, installation = authenticated_desktop(db, user, token_hash)
+    candidate = db.scalar(select(DesktopIdentityCandidate).where(
+        DesktopIdentityCandidate.device_id == device.id, DesktopIdentityCandidate.user_id == user.id
+    ).with_for_update())
+    revision_hash = hashlib.sha256(data.candidate_revision.encode()).hexdigest()
+    if not candidate or candidate.expires_at <= now() or not hmac.compare_digest(candidate.revision_hash, revision_hash):
+        raise HTTPException(409, "账号信息已过期或变化，请重新核对")
+    match = db.scalar(select(AccountIdentity).where(AccountIdentity.user_id == user.id,
+                      AccountIdentity.identity_kind == candidate.identity_kind,
+                      AccountIdentity.identity_value == candidate.identity_value))
+    if match and data.account_id and data.account_id != match.account_id:
+        raise HTTPException(409, "该百家号已关联其他账号，请重新核对")
+    account_id = match.account_id if match else data.account_id
+    account = db.scalar(select(Account).where(Account.id == account_id, Account.user_id == user.id).with_for_update()) if account_id else None
+    if account_id and not account:
+        raise HTTPException(404, "账号不存在")
+    if account and account.active_job_id:
+        raise HTTPException(409, "账号正在处理任务，请稍后再核对")
+    if account and not match and db.get(AccountIdentity, account.id):
+        raise HTTPException(409, "该账号已确认其他百家号，请重新核对")
+    if not account:
+        unresolved = db.scalar(select(Account.id).outerjoin(AccountIdentity, AccountIdentity.account_id == Account.id)
+                               .where(Account.user_id == user.id, AccountIdentity.account_id.is_(None)).limit(1))
+        if unresolved:
+            raise HTTPException(409, "请先核对已有账号，避免重复创建")
+        if db.scalar(select(func.count()).select_from(Account).where(Account.user_id == user.id)) >= 10:
+            raise HTTPException(429, "百家号账号数量已达上限")
+        label = data.label.strip() or f"百家号 尾号 {candidate.identity_name[-4:]}"
+        account = Account(user_id=user.id, label=label)
+        db.add(account)
+    try:
+        db.flush()
+        if not match:
+            db.add(AccountIdentity(account_id=account.id, user_id=user.id, identity_kind=candidate.identity_kind,
+                                   identity_value=candidate.identity_value, identity_name=candidate.identity_name))
+        link = db.get(AccountDeviceLink, (account.id, device.id))
+        if link is None:
+            link = AccountDeviceLink(account_id=account.id, device_id=device.id)
+            db.add(link)
+        link.identity_kind, link.identity_value, link.identity_name = candidate.identity_kind, candidate.identity_value, candidate.identity_name
+        link.candidate_kind = link.candidate_value = link.candidate_name = ""
+        installation.active_account_id = account.id
+        db.delete(candidate)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "账号连接状态已变化，请重新核对") from None
+    return {"account_id": account.id, "label": account.label}
 
 
 def lock_account_for_binding(db, account):
@@ -593,6 +836,7 @@ def list_devices(user: User = Depends(current_user), db: Session = Depends(db_se
 
 @app.post("/api/devices", status_code=201)
 def create_device(data: DeviceInput, user: User = Depends(current_user), db: Session = Depends(db_session)):
+    require_legacy_binding_writes()
     if not data.name.strip():
         raise HTTPException(400, "设备名称不能为空")
     if db.scalar(select(func.count()).select_from(Device).where(Device.user_id == user.id, Device.revoked.is_(False))) >= 10:
@@ -606,6 +850,7 @@ def create_device(data: DeviceInput, user: User = Depends(current_user), db: Ses
 
 @app.post("/api/devices/{device_id}/revoke")
 def revoke_device(device_id: str, user: User = Depends(current_user), db: Session = Depends(db_session)):
+    require_legacy_binding_writes()
     device = db.scalar(select(Device).where(Device.id == device_id, Device.user_id == user.id))
     if device is None:
         raise HTTPException(404, "设备不存在")
@@ -616,6 +861,7 @@ def revoke_device(device_id: str, user: User = Depends(current_user), db: Sessio
 
 @app.post("/api/accounts/{account_id}/device")
 def bind_account_device(account_id: str, data: AccountDeviceInput, user: User = Depends(current_user), db: Session = Depends(db_session)):
+    require_legacy_binding_writes()
     account = owned(db, Account, account_id, user)
     lock_account_for_binding(db, account)
     binding = db.get(AccountDevice, account.id)
@@ -651,6 +897,7 @@ def bind_account_device(account_id: str, data: AccountDeviceInput, user: User = 
 
 @app.post("/api/device/accounts/{account_id}/identity")
 def report_account_identity(account_id: str, data: IdentityInput, device: Device = Depends(current_device), db: Session = Depends(db_session)):
+    require_legacy_binding_writes()
     binding = db.scalar(select(AccountDevice).where(AccountDevice.account_id == account_id, AccountDevice.device_id == device.id))
     account = db.scalar(select(Account).where(Account.id == account_id, Account.user_id == device.user_id))
     if not account or not binding:
@@ -674,6 +921,7 @@ def report_account_identity(account_id: str, data: IdentityInput, device: Device
 
 @app.post("/api/accounts/{account_id}/identity/confirm")
 def confirm_account_identity(account_id: str, data: IdentityInput, user: User = Depends(current_user), db: Session = Depends(db_session)):
+    require_legacy_binding_writes()
     account = owned(db, Account, account_id, user)
     binding = db.get(AccountDevice, account.id)
     if not binding:
@@ -795,6 +1043,7 @@ def local_job_data(job, binding):
 
 @app.get("/api/device/me")
 def device_me(device: Device = Depends(current_device), db: Session = Depends(db_session)):
+    require_legacy_binding_writes()
     binding = db.scalar(select(AccountDevice).where(AccountDevice.device_id == device.id))
     account = db.scalar(select(Account).where(Account.id == binding.account_id, Account.user_id == device.user_id)) if binding else None
     return {"user_id": device.user_id, "device": public_device(device),
@@ -803,6 +1052,7 @@ def device_me(device: Device = Depends(current_device), db: Session = Depends(db
 
 @app.post("/api/device/claim")
 def device_claim(device: Device = Depends(current_device), db: Session = Depends(db_session)):
+    require_legacy_binding_writes()
     legacy_risk = db.scalar(select(Job.id).outerjoin(JobDevice, JobDevice.job_id == Job.id).where(
         Job.status.in_(["preparing", "submitting", "confirmed", "unknown"]), JobDevice.job_id.is_(None)).limit(1))
     if legacy_risk:

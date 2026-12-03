@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, JSON, String, Text, create_engine, text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint, create_engine, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 
@@ -70,6 +70,61 @@ class AccountDevice(Base):
     candidate_kind: Mapped[str] = mapped_column(String(64), default="")
     candidate_value: Mapped[str] = mapped_column(String(255), default="")
     candidate_name: Mapped[str] = mapped_column(String(255), default="")
+
+
+class AccountIdentity(Base):
+    """Verified platform identity shared by a user's local installations."""
+    __tablename__ = "account_identities"
+    __table_args__ = (UniqueConstraint("user_id", "identity_kind", "identity_value",
+                                      name="uq_account_identity_user_value"),)
+
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    identity_kind: Mapped[str] = mapped_column(String(64))
+    identity_value: Mapped[str] = mapped_column(String(255))
+    identity_name: Mapped[str] = mapped_column(String(255), default="")
+
+
+class AccountDeviceLink(Base):
+    """Per-installation identity state; not used by the legacy publish API."""
+    __tablename__ = "account_device_links"
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"), primary_key=True)
+    device_id: Mapped[str] = mapped_column(ForeignKey("devices.id"), primary_key=True, index=True)
+    identity_kind: Mapped[str] = mapped_column(String(64), default="")
+    identity_value: Mapped[str] = mapped_column(String(255), default="")
+    identity_name: Mapped[str] = mapped_column(String(255), default="")
+    candidate_kind: Mapped[str] = mapped_column(String(64), default="")
+    candidate_value: Mapped[str] = mapped_column(String(255), default="")
+    candidate_name: Mapped[str] = mapped_column(String(255), default="")
+
+
+class DesktopInstallation(Base):
+    __tablename__ = "desktop_installations"
+    __table_args__ = (UniqueConstraint("user_id", "installation_id", name="uq_desktop_installation_user"),)
+
+    device_id: Mapped[str] = mapped_column(ForeignKey("devices.id"), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    installation_id: Mapped[str] = mapped_column(String(128))
+    active_account_id: Mapped[str | None] = mapped_column(ForeignKey("accounts.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class DesktopIdentityCandidate(Base):
+    __tablename__ = "desktop_identity_candidates"
+
+    device_id: Mapped[str] = mapped_column(ForeignKey("desktop_installations.device_id"), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    revision_hash: Mapped[str] = mapped_column(String(64))
+    identity_kind: Mapped[str] = mapped_column(String(64))
+    identity_value: Mapped[str] = mapped_column(String(255))
+    identity_name: Mapped[str] = mapped_column(String(255))
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+
+
+class SchemaMigration(Base):
+    __tablename__ = "schema_migrations"
+    version: Mapped[str] = mapped_column(String(100), primary_key=True)
+    applied_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 
 
 class JobDevice(Base):
