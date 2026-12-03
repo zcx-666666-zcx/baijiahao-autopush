@@ -792,7 +792,8 @@ def local_job_data(job, binding):
 def device_me(device: Device = Depends(current_device), db: Session = Depends(db_session)):
     binding = db.scalar(select(AccountDevice).where(AccountDevice.device_id == device.id))
     account = db.scalar(select(Account).where(Account.id == binding.account_id, Account.user_id == device.user_id)) if binding else None
-    return {"device": public_device(device), "account": public_account(account, binding) if account else None}
+    return {"user_id": device.user_id, "device": public_device(device),
+            "account": public_account(account, binding) if account else None}
 
 
 @app.post("/api/device/claim")
