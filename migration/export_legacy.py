@@ -162,8 +162,15 @@ def read_image(root: Path, reference: str) -> tuple[str, bytes]:
             image.load()
             alpha = 'A' in image.getbands() or 'transparency' in image.info
             cleaned = ImageOps.exif_transpose(image).convert('RGBA' if alpha else 'RGB')
-            output = io.BytesIO()
-            cleaned.save(output, format='PNG', optimize=True)
+            while True:
+                output = io.BytesIO()
+                cleaned.save(output, format='PNG', optimize=True)
+                if output.tell() <= MAX_IMAGE:
+                    break
+                width, height = cleaned.size
+                if min(width, height) <= 1:
+                    raise ExportError('去除元数据后的图片超过10 MB')
+                cleaned = cleaned.resize((max(1, int(width * 0.8)), max(1, int(height * 0.8))), Image.Resampling.LANCZOS)
     except (OSError, ValueError, UnidentifiedImageError, Image.DecompressionBombError) as exc:
         raise ExportError('无法读取文章图片') from exc
     data = output.getvalue()

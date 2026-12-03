@@ -1,13 +1,16 @@
 import hashlib
+import io
 import json
+import random
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 from PIL import Image
 
-from migration.export_legacy import ExportError, export_package
+from migration.export_legacy import ExportError, export_package, read_image
 
 
 class LegacyExportTests(unittest.TestCase):
@@ -112,6 +115,19 @@ class LegacyExportTests(unittest.TestCase):
         (self.images / '2.jpg').write_bytes((self.images / '0.jpg').read_bytes())
         with self.assertRaises(ExportError):
             self.export(article_paths=[self.article], include_contact_image=True)
+
+    def test_large_cleaned_image_is_resized_without_modifying_source(self):
+        source = self.images / 'large.jpg'
+        pixels = random.Random(11).randbytes(256 * 256 * 3)
+        Image.frombytes('RGB', (256, 256), pixels).save(source, quality=30)
+        before = source.read_bytes()
+        with patch('migration.export_legacy.MAX_IMAGE', 32768):
+            _, data = read_image(self.root, 'large.jpg')
+        self.assertLessEqual(len(data), 32768)
+        self.assertEqual(source.read_bytes(), before)
+        with Image.open(io.BytesIO(data)) as image:
+            self.assertLess(image.width, 256)
+            self.assertEqual(image.getexif(), {})
 
     def test_unicode_exhibition_ids_are_preserved(self):
         config = json.loads(self.config.read_text(encoding='utf8'))
