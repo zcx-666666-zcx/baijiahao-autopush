@@ -14,7 +14,7 @@ node local-agent/agent.mjs run
 
 在云端将设备绑定账号，并在 ego-lite 登录百家号后，`identify` 读取账号设置页的百家号 ID，向服务端上报固定前缀 SHA-256 摘要和 ID 尾四位。该 ID 字段是当前页面实测候选而非平台官方稳定接口，页面变化或无法唯一识别时会停止；用户须核对尾号并在云端明确确认。完整 ID 不会写入日志或传给服务端。
 
-本机配置位于 `~/.baijiahao-autopush/device.json`。macOS/Linux 下目录和文件分别要求 0700 和 0600；这是文件权限保护，**不是系统钥匙串加密**。Windows 使用系统用户目录，但本模块尚未设置 Windows ACL，不应在共享账户环境中使用。设备丢失或疑似泄露时，应从云端撤销该设备令牌。
+macOS/Linux 的本机配置位于 `~/.baijiahao-autopush/device.json`，目录和文件分别要求 0700 和 0600；这是文件权限保护，**不是系统钥匙串加密**。Windows 使用当前系统用户的 DPAPI 加密服务地址和设备令牌，密文位于用户目录下 `.baijiahao-autopush/device.dpapi`；其他 Windows 账户不能直接解密。旧版 Windows 明文 `device.json` 不会自动沿用或删除，应先撤销旧设备并安全删除后重新配对。设备丢失或疑似泄露时，应从云端撤销该设备令牌。
 
 桌面客户端可以通过 stdin 发送配置 JSON（结束 stdin 后读取），避免将令牌暴露在进程参数中：
 

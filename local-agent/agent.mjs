@@ -11,8 +11,10 @@ import { fileURLToPath } from 'node:url';
 
 const configDir = path.join(os.homedir(), '.baijiahao-autopush');
 const configPath = path.join(configDir, 'device.json');
+const windowsConfigPath = path.join(configDir, 'device.dpapi');
 const identityScript = path.join(path.dirname(fileURLToPath(import.meta.url)), 'identity.js');
 const agentDir = path.dirname(identityScript);
+const browserCommand = process.platform === 'win32' ? 'ego-browser.exe' : 'ego-browser';
 const maxInput = 8192;
 let stopping = false;
 
@@ -79,23 +81,68 @@ async function promptConfig() {
 
 async function saveConfig(config) {
   await fs.mkdir(configDir, { recursive: true, mode: 0o700 });
-  if (process.platform !== 'win32') {
-    const st = await fs.lstat(configDir);
-    if (!st.isDirectory() || st.isSymbolicLink() || (st.mode & 0o077) !== 0) throw new Error('设备配置目录权限不安全');
+  const st = await fs.lstat(configDir);
+  if (!st.isDirectory() || st.isSymbolicLink() || (process.platform !== 'win32' && (st.mode & 0o077) !== 0)) throw new Error('设备配置目录权限不安全');
+  if (process.platform === 'win32') {
+    try {
+      await fs.lstat(configPath);
+      throw new Error('发现旧版明文设备配置，请先撤销旧设备并安全删除该文件');
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
+  const value = process.platform === 'win32'
+    ? await windowsProtect(Buffer.from(JSON.stringify(config), 'utf8'), 'protect')
+    : Buffer.from(JSON.stringify(config), 'utf8');
+  const target = process.platform === 'win32' ? windowsConfigPath : configPath;
   const temp = path.join(configDir, `.device-${randomBytes(12).toString('hex')}`);
   try {
     const handle = await fs.open(temp, 'wx', 0o600);
-    try { await handle.writeFile(JSON.stringify(config), 'utf8'); await handle.sync(); }
+    try { await handle.writeFile(value); await handle.sync(); }
     finally { await handle.close(); }
-    await fs.rename(temp, configPath);
+    await fs.rename(temp, target);
   } finally { await fs.unlink(temp).catch(() => {}); }
 }
 
 async function loadConfig() {
-  const st = await fs.lstat(configPath);
+  const target = process.platform === 'win32' ? windowsConfigPath : configPath;
+  const st = await fs.lstat(target);
   if (!st.isFile() || st.isSymbolicLink() || (process.platform !== 'win32' && (st.mode & 0o077) !== 0)) throw new Error('设备配置文件权限不安全');
-  return validatedConfig(JSON.parse(await fs.readFile(configPath, 'utf8')));
+  if (st.size > maxInput * 4) throw new Error('设备配置文件过大');
+  const stored = await fs.readFile(target);
+  const data = process.platform === 'win32' ? await windowsProtect(stored, 'unprotect') : stored;
+  return validatedConfig(JSON.parse(data.toString('utf8')));
+}
+
+async function windowsProtect(data, operation) {
+  const systemRoot = process.env.SystemRoot || process.env.SYSTEMROOT;
+  if (!systemRoot || !path.isAbsolute(systemRoot)) throw new Error('无法找到 Windows 系统目录');
+  const executable = path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const helper = path.join(agentDir, 'windows-dpapi.ps1');
+  return await new Promise((resolve, reject) => {
+    const child = spawn(executable, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', helper, operation], {
+      stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, shell: false,
+    });
+    let output = '';
+    let settled = false;
+    const timer = setTimeout(() => { child.kill(); finish(new Error('Windows 设备凭据操作超时')); }, 15000);
+    function finish(error, result) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) reject(error); else resolve(result);
+    }
+    child.stdout.on('data', chunk => {
+      output += chunk.toString('ascii');
+      if (output.length > maxInput * 8) { child.kill(); finish(new Error('Windows 设备凭据数据无效')); }
+    });
+    child.once('error', () => finish(new Error('无法访问 Windows 设备凭据保护')));
+    child.once('close', code => {
+      const encoded = output.trim();
+      if (code !== 0 || !encoded || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) return finish(new Error('Windows 设备凭据无法加密或读取，请重新配对'));
+      finish(null, Buffer.from(encoded, 'base64'));
+    });
+    child.stdin.on('error', () => {});
+    child.stdin.end(data.toString('base64'));
+  });
 }
 
 async function callDevice(config, endpoint, payload) {
@@ -114,7 +161,7 @@ async function callDevice(config, endpoint, payload) {
 async function inspectIdentity() {
   const script = await fs.readFile(identityScript, 'utf8');
   return await new Promise((resolve, reject) => {
-    const child = spawn('ego-browser', ['nodejs'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const child = spawn(browserCommand, ['nodejs'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     let output = '';
     let done = false;
     const timer = setTimeout(() => { child.kill(); finish(new Error('身份核验超时，请检查浏览器任务空间')); }, 90000);
@@ -155,7 +202,7 @@ async function bindIdentity() {
 
 async function egoAvailable() {
   return await new Promise(resolve => {
-    const child = spawn('ego-browser', ['skill'], { stdio: ['ignore', 'ignore', 'ignore'], windowsHide: true });
+    const child = spawn(browserCommand, ['skill'], { stdio: ['ignore', 'ignore', 'ignore'], windowsHide: true });
     let settled = false;
     const finish = result => { if (!settled) { settled = true; clearTimeout(timer); resolve(result); } };
     const timer = setTimeout(() => { child.kill(); finish(false); }, 10000);
@@ -231,7 +278,7 @@ async function runBrowserJob(config, job, imageFiles) {
     script = parts.join('\n');
   } catch (error) { server.close(); throw error; }
   return await new Promise((resolve, reject) => {
-    const child = spawn('ego-browser', ['nodejs'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const child = spawn(browserCommand, ['nodejs'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     let output = ''; let finished = false;
     const timer = setTimeout(() => child.kill(), 10 * 60 * 1000);
     const stop = () => child.kill();
