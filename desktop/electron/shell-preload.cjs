@@ -8,4 +8,5 @@ contextBridge.exposeInMainWorld('desktop', Object.freeze({
   onStatus: callback => { if (typeof callback === 'function') ipcRenderer.on('shell:status', (_event, message) => callback(message)) },
   onPage: callback => { if (typeof callback === 'function') ipcRenderer.on('shell:page', (_event, name) => callback(name)) },
   onNavigation: callback => { if (typeof callback === 'function') ipcRenderer.on('shell:navigation', (_event, state) => callback(state)) },
+  onAssociation: callback => { if (typeof callback === 'function') ipcRenderer.on('shell:association', (_event, enabled) => callback(enabled)) },
 }))

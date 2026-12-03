@@ -633,6 +633,11 @@ def require_multi_device(db):
         raise HTTPException(503, "本机账号连接尚未完成数据迁移")
 
 
+@app.get("/api/desktop/capability")
+def desktop_capability(user: User = Depends(current_user), db: Session = Depends(db_session)):
+    return {"enabled": bool(multi_device_enabled() and db.get(SchemaMigration, MULTI_DEVICE_MIGRATION_VERSION))}
+
+
 def lock_desktop_user(db, user, authorization=None):
     # Serializes this user's registration and identity changes on SQLite and PostgreSQL.
     locked = db.execute(update(User).where(User.id == user.id).values(username=User.username))
@@ -1010,6 +1015,11 @@ def mark_job_unknown(job_id: str, user: User = Depends(current_user), db: Sessio
 @app.post("/api/jobs/{job_id}/release-unknown")
 def release_unknown(job_id: str, data: UnknownRecoveryInput, user: User = Depends(current_user), db: Session = Depends(db_session)):
     job = owned(db, Job, job_id, user)
+    desktop_owned = db.scalar(select(JobDevice.job_id).join(
+        DesktopInstallation, DesktopInstallation.device_id == JobDevice.device_id
+    ).where(JobDevice.job_id == job.id).limit(1))
+    if desktop_owned:
+        raise HTTPException(409, "本机任务结果未知，账号锁保持；请等待安全恢复功能")
     if not data.browser_closed or not data.reviewed or data.result not in {"published", "not_found", "unconfirmed"} or not data.note.strip():
         raise HTTPException(400, "请确认本机浏览器已关闭并填写核查结果")
     if job.status != "unknown":
@@ -1325,3 +1335,10 @@ async def browser_finish(account_id: str, user: User = Depends(current_user), db
                .values(active_job_id=None, status=data["status"]))
     db.commit()
     return {"closed": True, "status": data["status"]}
+
+
+# Dependencies are injected after the application is defined to avoid a cycle.
+from backend.desktop_jobs import create_router as create_desktop_job_router
+import sys
+
+app.include_router(create_desktop_job_router(sys.modules[__name__]))

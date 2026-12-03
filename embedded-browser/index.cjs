@@ -56,7 +56,7 @@ function accountSession(account) {
   return current;
 }
 
-async function identityFromPage(page) {
+async function identityFromPage(page, includeFullId = false) {
   await page.goto('https://baijiahao.baidu.com/builder/rc/settings/accountSet', { timeout: 45000 });
   const deadline = Date.now() + 20000;
   let id = null;
@@ -79,6 +79,7 @@ async function identityFromPage(page) {
     kind: 'baijiahao_id_sha256_v1',
     value: createHash('sha256').update(`baijiahao-id-v1:${id}`).digest('hex'),
     display_name: `百家号 ID 尾号 ${id.slice(-4)}`,
+    ...(includeFullId ? { fullId: id } : {}),
   };
 }
 
@@ -236,7 +237,7 @@ function createBrowserCore({ window, bounds, onNavigationStateChange = () => {} 
     if (contents && !contents.isDestroyed()) contents.reload();
   }
 
-  async function readIdentity(account) {
+  async function readIdentityInternal(account, includeFullId) {
     assertIdle();
     const partition = accountPartition(account);
     if (!active || active.partition !== partition || active.view.webContents.isDestroyed()) {
@@ -259,7 +260,7 @@ function createBrowserCore({ window, bounds, onNavigationStateChange = () => {} 
       transport = createEgoTransport({ session: accountSession(account), protectContents, window });
       globalThis.ego = transport.ego;
       task = await sdk.taskSpace(`identity-${randomBytes(12).toString('hex')}`);
-      return await identityFromPage(task.page('p1'));
+      return await identityFromPage(task.page('p1'), includeFullId);
     } finally {
       if (task) await task.finish({ keep: [] }).catch(() => {});
       try {
@@ -276,6 +277,14 @@ function createBrowserCore({ window, bounds, onNavigationStateChange = () => {} 
         }
       }
     }
+  }
+
+  async function readIdentity(account) {
+    return readIdentityInternal(account, false);
+  }
+
+  async function readIdentityWithFullId(account) {
+    return readIdentityInternal(account, true);
   }
 
   async function withAccountSpace(account, callback, options = {}) {
@@ -399,7 +408,7 @@ function createBrowserCore({ window, bounds, onNavigationStateChange = () => {} 
   }
 
   return { openAccount, hideAccount, showAccount, closeAccount, setBounds, getActiveAccount,
-    goBack, goForward, reload, getNavigationState, readIdentity, withAccountSpace };
+    goBack, goForward, reload, getNavigationState, readIdentity, readIdentityWithFullId, withAccountSpace };
 }
 
 module.exports = { createBrowserCore, accountSession, protectContents };

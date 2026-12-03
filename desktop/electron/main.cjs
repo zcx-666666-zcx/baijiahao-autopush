@@ -2,8 +2,9 @@
 
 const path = require('node:path');
 const fs = require('node:fs/promises');
+const { createHash } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
-const { app, BrowserWindow, WebContentsView, ipcMain, session, protocol } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, session, protocol, dialog } = require('electron');
 const { createBrowserCore } = require('../../embedded-browser/index.cjs');
 const { createPreparation } = require('./prepare-data.cjs');
 
@@ -23,6 +24,7 @@ let switching = false;
 let checking = false;
 let monitor;
 let picker;
+let identityAssociationAvailable = false;
 
 function workspaceUrl(value) {
   try {
@@ -101,6 +103,54 @@ async function agent() {
   return import(pathToFileURL(path.join(__dirname, '../../local-agent/agent.mjs')).href);
 }
 
+async function desktopClient() {
+  return import(pathToFileURL(path.join(__dirname, '../../local-agent/desktop-client.mjs')).href);
+}
+
+async function associationCapability(access) {
+  try {
+    const client = await desktopClient();
+    return (await client.desktopCapability({ serviceUrl: WORKSPACE.slice(0, -1), userId: access.userId, sessionToken: access.token })).enabled === true;
+  } catch { return false; }
+}
+
+async function sameWorkspace(access) {
+  const current = await workspaceAccess();
+  if (current.userId !== access.userId || current.token !== access.token || visible !== 'account') {
+    throw new Error('工作台登录已变化，请重新核对');
+  }
+  const active = browser?.getActiveAccount();
+  if (!active || active.userId !== access.userId || active.accountId !== 'local') throw new Error('百家号页面已变化，请重新核对');
+}
+
+function validateLocalIdentity(identity) {
+  if (!identity || identity.kind !== 'baijiahao_id_sha256_v1' || !/^\d{16}$/.test(identity.fullId || '') ||
+      identity.value !== createHash('sha256').update(`baijiahao-id-v1:${identity.fullId}`).digest('hex') ||
+      identity.display_name !== `百家号 ID 尾号 ${identity.fullId.slice(-4)}`) {
+    throw new Error('无法确认百家号身份，请检查登录状态');
+  }
+}
+
+async function chooseUnverifiedAccount(access) {
+  const response = await fetch(new URL('api/accounts', WORKSPACE), {
+    headers: { Authorization: `Bearer ${access.token}` }, redirect: 'error', signal: AbortSignal.timeout(10000),
+  });
+  if (!response.ok) throw new Error('无法读取账号，请重试');
+  const accounts = await response.json();
+  if (!Array.isArray(accounts)) throw new Error('无法读取账号，请重试');
+  const candidates = accounts.filter(item => item && ID.test(item.id || '') && item.identity_verified === false && typeof item.label === 'string');
+  if (!candidates.length) return null;
+  if (candidates.length > 10) throw new Error('账号数量异常，请检查工作台');
+  const choices = candidates.map((item, index) => `${index + 1}. ${item.label.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 60)}`);
+  const result = await dialog.showMessageBox(window, {
+    type: 'question', title: '选择已有账号',
+    message: '请选择与当前百家号对应的已有账号',
+    detail: '如果不确定，请取消并先核对账号名称。',
+    buttons: [...choices, '取消'], defaultId: candidates.length, cancelId: candidates.length, noLink: true,
+  });
+  return candidates[result.response] || undefined;
+}
+
 async function workspaceToken() {
   if (!workspace || workspace.webContents.isDestroyed() || !workspaceUrl(workspace.webContents.getURL())) throw new Error('请先登录工作台');
   const token = await workspace.webContents.executeJavaScript("sessionStorage.getItem('bjh_token')", true);
@@ -163,6 +213,7 @@ function showWorkspace(message) {
   if (browser) browser.hideAccount();
   workspace.setVisible(true);
   visible = 'workspace';
+  identityAssociationAvailable = false;
   if (message && window && !window.isDestroyed()) window.webContents.send('shell:status', message);
 }
 
@@ -224,7 +275,10 @@ async function showPage(name) {
     browser.showAccount();
     workspace.setVisible(false);
     visible = 'account';
+    identityAssociationAvailable = await associationCapability(confirmed);
+    await sameWorkspace(confirmed);
     window.webContents.send('shell:page', 'account');
+    window.webContents.send('shell:association', identityAssociationAvailable);
     window.webContents.send('shell:navigation', browser.getNavigationState());
     return { ok: true };
   } catch (error) {
@@ -273,19 +327,52 @@ ipcMain.handle('shell:identify', async event => {
   if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || visible !== 'account' || switching) {
     return { ok: false, message: '请先打开百家号' };
   }
+  if (!identityAssociationAvailable) return { ok: false, message: '账号关联暂未开放' };
   switching = true;
+  let confirming = false;
   try {
-    const context = await authorizedAccount();
-    const active = browser.getActiveAccount();
-    if (!active || active.userId !== context.userId || active.accountId !== context.accountId) throw new Error('账号连接已变化，请重新打开');
-    const identity = await browser.readIdentity(context);
-    const confirmed = await authorizedAccount();
-    if (confirmed.userId !== context.userId || confirmed.accountId !== context.accountId || confirmed.deviceId !== context.deviceId) throw new Error('账号连接已变化，请重新打开');
-    const result = await (await agent()).reportDeviceIdentity(identity, { ...context, serviceUrl: WORKSPACE.slice(0, -1) });
-    return { ok: true, message: `${result.display_name}，请在工作台核对` };
+    const access = await workspaceAccess();
+    const context = { userId: access.userId, accountId: 'local' };
+    const clientContext = { serviceUrl: WORKSPACE.slice(0, -1), userId: access.userId, sessionToken: access.token };
+    const client = await desktopClient();
+    await sameWorkspace(access);
+    if (!(await client.desktopCapability(clientContext)).enabled) throw new Error('账号关联暂未开放');
+    const identity = await browser.readIdentityWithFullId(context);
+    validateLocalIdentity(identity);
+    await sameWorkspace(access);
+    await client.registerDesktop({ ...clientContext, deviceName: process.platform === 'darwin' ? 'Mac' : 'Windows' });
+    await sameWorkspace(access);
+    const candidate = await client.observeDesktopIdentity({ ...clientContext, identity: {
+      kind: identity.kind, value: identity.value, display_name: identity.display_name,
+    } });
+    await sameWorkspace(access);
+    let account = candidate.matchedAccount;
+    if (!account) {
+      account = await chooseUnverifiedAccount(access);
+      if (account === undefined) return { ok: true, message: '已取消账号核对' };
+      await sameWorkspace(access);
+    }
+    const label = account?.label?.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 60);
+    const result = await dialog.showMessageBox(window, {
+      type: 'question', title: '核对百家号', message: '请确认百家号 ID',
+      detail: `本机读取的完整 ID：${identity.fullId}\n请在百家号账号设置中逐位核对完整 ID。尚未打开账号设置时，请取消并先打开设置。${label ? `\n将关联到：${label}` : '\n确认后将添加此百家号。'}`,
+      buttons: ['取消', '完整 ID 一致'], defaultId: 0, cancelId: 0, noLink: true,
+    });
+    if (result.response !== 1) return { ok: true, message: '已取消账号核对' };
+    await sameWorkspace(access);
+    const current = await browser.readIdentityWithFullId(context);
+    validateLocalIdentity(current);
+    if (current.fullId !== identity.fullId || current.value !== identity.value) throw new Error('百家号信息已变化，请重新核对');
+    await sameWorkspace(access);
+    confirming = true;
+    const confirmed = await client.confirmDesktopIdentity({ ...clientContext, candidateRevision: candidate.candidateRevision,
+      accountId: account?.id || null, reviewed: true });
+    await sameWorkspace(access);
+    return { ok: true, message: `已关联${confirmed.label}` };
   } catch (error) {
-    const message = typeof error.message === 'string' && /^(请|未识别|无法连接|账号连接)/.test(error.message)
-      ? error.message : '识别失败，请检查百家号登录状态';
+    if (confirming) return { ok: false, message: '账号关联结果暂无法确认，请重新核对后查看' };
+    const message = typeof error.message === 'string' && /^(请|未识别|无法|账号|工作台|百家号|本机)/.test(error.message)
+      ? error.message : '账号核对失败，请重试';
     return { ok: false, message };
   } finally { switching = false; }
 });

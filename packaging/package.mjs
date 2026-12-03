@@ -41,6 +41,9 @@ if (args.includes('--build-core')) {
   if (!['darwin', 'win32'].includes(platform) || !['x64', 'arm64'].includes(arch)) {
     throw new Error('Supported targets: darwin or win32, x64 or arm64.');
   }
+  if (platform === 'darwin' && process.platform !== 'darwin') {
+    throw new Error('macOS builds require a macOS host with the Swift command line tools.');
+  }
   const output = path.resolve(value('--out', path.join(packaging, 'dist')));
   const windows = process.platform === 'win32';
   const command = windows ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe') : 'npm';
@@ -58,7 +61,7 @@ if (args.includes('--build-core')) {
       'embedded-browser/index.cjs', 'embedded-browser/ego-transport.cjs',
       'embedded-browser/editor-transport.cjs',
       'embedded-browser/vendor/ego-browser/LICENSE',
-      'local-agent/agent.mjs', 'local-agent/prepare.mjs', 'local-agent/identity.js', 'local-agent/bridge.js',
+      'local-agent/agent.mjs', 'local-agent/desktop-client.mjs', 'local-agent/prepare.mjs', 'local-agent/identity.js', 'local-agent/bridge.js',
       'local-agent/windows-dpapi.ps1', 'local-agent/atomic/prelude.js',
       'local-agent/atomic/steps.json',
     ];
@@ -74,6 +77,14 @@ if (args.includes('--build-core')) {
       const destination = path.join(stage, name);
       await mkdir(path.dirname(destination), { recursive: true });
       await cp(path.join(root, name), destination, { recursive: true, errorOnExist: true, force: false });
+    }
+    if (platform === 'darwin') {
+      const helper = path.join(stage, 'local-agent/keychain-helper');
+      const target = arch === 'x64' ? 'x86_64-apple-macos13.0' : 'arm64-apple-macos13.0';
+      await exec('xcrun', ['swiftc', '-O', '-target', target,
+        path.join(root, 'local-agent/keychain-helper.swift'), '-framework', 'Security', '-o', helper]);
+      await exec('codesign', ['--force', '--sign', '-', '--timestamp=none', helper]);
+      await exec('codesign', ['--verify', '--strict', helper]);
     }
     await cp(path.join(root, 'frontend/dist'), path.join(stage, 'frontend/dist'), { recursive: true, errorOnExist: true, force: false });
     await buildCore(path.join(stage, 'embedded-browser/dist/ego-helpers.mjs'));
@@ -96,6 +107,10 @@ if (args.includes('--build-core')) {
       platform,
       arch,
       asar: false,
+      ...(platform === 'darwin' ? { osxSign: {
+        identity: '-', identityValidation: false, hardenedRuntime: false,
+        preEmbedProvisioningProfile: false, continueOnError: false,
+      } } : {}),
       prune: false,
       overwrite: false,
     });

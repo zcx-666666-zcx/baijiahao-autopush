@@ -6,6 +6,7 @@ const controls = document.getElementById('browser-controls')
 const back = document.getElementById('back')
 const forward = document.getElementById('forward')
 const reload = document.getElementById('reload')
+let associationAvailable = false
 
 function selectPage(name) {
   for (const [key, item] of Object.entries(buttons)) {
@@ -13,6 +14,7 @@ function selectPage(name) {
     item.setAttribute('aria-pressed', key === name ? 'true' : 'false')
   }
   controls.hidden = name !== 'account'
+  identify.hidden = name !== 'account' || !associationAvailable
   prepare.hidden = true
   notice.textContent = name === 'account' ? '请登录要使用的百家号' : '自动发布暂未开放'
   notice.classList.remove('error')
@@ -26,6 +28,10 @@ window.desktop.onNavigation(state => {
   forward.disabled = !state.canGoForward
 })
 window.desktop.onPage(selectPage)
+window.desktop.onAssociation(enabled => {
+  associationAvailable = enabled === true
+  identify.hidden = !associationAvailable || controls.hidden
+})
 
 for (const [name, button] of Object.entries(buttons)) {
   button.addEventListener('click', async () => {
@@ -34,7 +40,6 @@ for (const [name, button] of Object.entries(buttons)) {
       const result = await window.desktop.show(name)
       if (!result.ok) { notice.textContent = result.message; notice.classList.add('error'); return }
       selectPage(name)
-      identify.hidden = true
     } catch { notice.textContent = '打开失败，请重新试一次'; notice.classList.add('error') }
     finally { button.disabled = false }
   })
