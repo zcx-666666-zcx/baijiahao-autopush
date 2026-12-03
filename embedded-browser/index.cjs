@@ -309,6 +309,7 @@ function createBrowserCore({ window, bounds, onNavigationStateChange = () => {} 
     let failure;
     let retained;
     let cleanupConfirmed = !automatic;
+    let submissionAttempted = false;
     try {
       closePopups();
       current.view.setVisible(false);
@@ -355,7 +356,8 @@ function createBrowserCore({ window, bounds, onNavigationStateChange = () => {} 
         if (!identityPage) identityPage = await task.newPage();
         return identityFromPage(identityPage);
       };
-      result = await callback({ sdk, task, readCurrentIdentity });
+      result = await callback({ sdk, task, readCurrentIdentity,
+        ...(automatic ? { sealForSubmit: options => transport.sealForSubmit(options) } : {}) });
     } catch (error) {
       failure = error;
     } finally {
@@ -367,6 +369,7 @@ function createBrowserCore({ window, bounds, onNavigationStateChange = () => {} 
         if (automatic) {
           try { cleanupConfirmed = (await transport.closeAndConfirm()).confirmed === true; }
           catch { cleanupConfirmed = false; }
+          submissionAttempted = transport.wasSubmissionAttempted();
         } else {
           try { retained = transport.handoff(); }
           catch (error) { if (!failure) failure = error; }
@@ -422,10 +425,11 @@ function createBrowserCore({ window, bounds, onNavigationStateChange = () => {} 
       const error = new Error(cleanupConfirmed ? '自动任务未完成。' : '自动任务结束后浏览器关闭状态未确认。');
       error.code = cleanupConfirmed ? 'AUTOMATION_EXECUTION_FAILED' : 'AUTOMATION_CLEANUP_UNCONFIRMED';
       error.cleanupConfirmed = cleanupConfirmed;
+      error.submissionAttempted = submissionAttempted;
       throw error;
     }
     if (failure) throw failure;
-    return automatic ? { result, cleanupConfirmed: true } : result;
+    return automatic ? { result, cleanupConfirmed: true, submissionAttempted } : result;
   }
 
   async function withAccountSpace(account, callback, options = {}) {

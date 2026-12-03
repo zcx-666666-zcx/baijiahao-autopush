@@ -147,6 +147,32 @@ class DesktopJobClosure(Base):
     released_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
+class DesktopClaimRequest(Base):
+    __tablename__ = "desktop_claim_requests"
+    __table_args__ = (UniqueConstraint("user_id", "device_id", "request_hash", name="uq_desktop_claim_request"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    device_id: Mapped[str] = mapped_column(ForeignKey("devices.id"), index=True)
+    request_hash: Mapped[str] = mapped_column(String(64))
+    challenge_hash: Mapped[str] = mapped_column(String(64))
+    job_id: Mapped[str | None] = mapped_column(ForeignKey("jobs.id"), nullable=True, unique=True)
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class DesktopJobStateEvent(Base):
+    __tablename__ = "desktop_job_state_events"
+    __table_args__ = (UniqueConstraint("job_id", "event_hash", name="uq_desktop_job_state_event"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    job_id: Mapped[str] = mapped_column(ForeignKey("jobs.id"), index=True)
+    event_hash: Mapped[str] = mapped_column(String(64))
+    payload_hash: Mapped[str] = mapped_column(String(64))
+    state: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
 class PublicationIdentityClaim(Base):
     __tablename__ = "publication_identity_claims"
     job_id: Mapped[str] = mapped_column(ForeignKey("jobs.id"), primary_key=True)

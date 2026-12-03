@@ -2,8 +2,8 @@
 
 import hashlib
 import hmac
+import json
 import os
-import secrets
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -15,8 +15,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.models import (Account, AccountDeviceLink, AccountIdentity, ActiveIdentityLock,
-                            Article, Asset, DesktopInstallation, DesktopJobClosure, Device, Job, JobDevice,
-                            PublicationIdentityClaim, UnknownRecovery, User, now)
+                            Article, Asset, DesktopClaimRequest, DesktopJobClosure, DesktopJobStateEvent,
+                            Job, JobDevice, PublicationIdentityClaim, SchemaMigration, UnknownRecovery, User, now)
+from backend.migrations.desktop_job_protocol import VERSION as JOB_PROTOCOL_VERSION
 
 
 class ClosedReceipt(BaseModel):
@@ -24,16 +25,27 @@ class ClosedReceipt(BaseModel):
     browser_closed: StrictBool
 
 
+class ClaimInput(BaseModel):
+    request_id: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+    close_challenge: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+
+
+class StateEvent(BaseModel):
+    event_id: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+    state: str
+    error: str = Field(default="", max_length=1000)
+    details: dict = Field(default_factory=dict)
+
+
 def create_router(api):
     router = APIRouter(prefix="/api/desktop/jobs")
 
     def authorize(db, user, authorization, device_token):
-        if os.getenv("DESKTOP_PUBLISH_ENABLED", "false").lower() != "true":
-            raise HTTPException(503, "本机自动发布暂未开放")
-        api.require_multi_device(db)
+        if (not db.get(SchemaMigration, api.MULTI_DEVICE_MIGRATION_VERSION) or
+                not db.get(SchemaMigration, JOB_PROTOCOL_VERSION)):
+            raise HTTPException(503, "本机任务协议尚未完成数据迁移")
         token_hash = api.desktop_token_hash(device_token)
         api.lock_desktop_user(db, user, authorization)
-        api.require_multi_device(db)
         device, installation = api.authenticated_desktop(db, user, token_hash)
         return device, installation
 
@@ -68,22 +80,70 @@ def create_router(api):
         return job, owner, account
 
     @router.post("/claim")
-    def claim(authorization: str | None = Header(default=None), x_device_token: str | None = Header(default=None),
+    def claim(data: ClaimInput, authorization: str | None = Header(default=None), x_device_token: str | None = Header(default=None),
               user: User = Depends(api.current_user), db: Session = Depends(api.db_session)):
         device, installation = authorize(db, user, authorization, x_device_token)
+        request_hash = hashlib.sha256(data.request_id.encode()).hexdigest()
+        challenge_hash = hashlib.sha256(data.close_challenge.encode()).hexdigest()
+        previous = db.scalar(select(DesktopClaimRequest).where(
+            DesktopClaimRequest.user_id == user.id, DesktopClaimRequest.device_id == device.id,
+            DesktopClaimRequest.request_hash == request_hash).with_for_update())
+        if previous:
+            if not hmac.compare_digest(previous.challenge_hash, challenge_hash):
+                raise HTTPException(409, "领取请求与原记录不一致")
+            if previous.status == "pending":
+                return {"status": "pending", "recovery_only": True}
+            if previous.status != "complete":
+                raise HTTPException(409, "领取请求状态异常，请人工核查")
+            if not previous.job_id:
+                return {"job": None, "recovery_only": True}
+            row = db.execute(select(Job, JobDevice).join(JobDevice, JobDevice.job_id == Job.id).where(
+                Job.id == previous.job_id, Job.user_id == user.id, JobDevice.device_id == device.id)).first()
+            if not row:
+                raise HTTPException(409, "任务归属异常，请人工核查")
+            return {"job": api.local_job_data(row[0], row[1]), "recovery_only": True}
+        if os.getenv("DESKTOP_PUBLISH_ENABLED", "false").lower() != "true" or not api.multi_device_enabled():
+            raise HTTPException(503, "本机自动发布暂未开放")
+
+        request = DesktopClaimRequest(user_id=user.id, device_id=device.id, request_hash=request_hash,
+                                      challenge_hash=challenge_hash)
+        db.add(request)
+        try:
+            # Reserve even a no-job result before attempting any assignment.
+            # A crash after this point can only replay the empty result.
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(409, "领取请求已存在，请以相同请求重试") from None
+        device, installation = authorize(db, user, authorization, x_device_token)
+        request = db.scalar(select(DesktopClaimRequest).where(DesktopClaimRequest.id == request.id).with_for_update())
+        if request.status != "pending":
+            return {"job": None, "recovery_only": True}
+        def no_job():
+            request.status = "complete"
+            db.commit()
+            return {"job": None, "recovery_only": False}
+
+        if os.getenv("DESKTOP_PUBLISH_ENABLED", "false").lower() != "true" or not api.multi_device_enabled():
+            return no_job()
+
         # Historical incomplete ownership or identity locks cannot be silently bypassed.
+        account, link = active_binding(db, user, device, installation)
+        if not account or account.active_job_id:
+            return no_job()
         missing_owner = db.scalar(select(Job.id).outerjoin(JobDevice, JobDevice.job_id == Job.id).where(
-            Job.status.in_(("preparing", "submitting", "confirmed", "unknown")), JobDevice.job_id.is_(None)).limit(1))
+            Job.user_id == user.id, Job.account_id == account.id,
+            Job.status.in_(("preparing", "submitting", "confirmed", "unknown")),
+            JobDevice.job_id.is_(None)).limit(1))
+        same_identity = (JobDevice.identity_kind == link.identity_kind) & (JobDevice.identity_value == link.identity_value)
         missing_lock = db.scalar(select(Job.id).join(JobDevice, JobDevice.job_id == Job.id)
             .outerjoin(ActiveIdentityLock, ActiveIdentityLock.job_id == Job.id)
             .outerjoin(UnknownRecovery, UnknownRecovery.job_id == Job.id)
-            .where(Job.status.in_(("preparing", "submitting", "unknown")), ActiveIdentityLock.job_id.is_(None),
+            .where(or_((Job.user_id == user.id) & (Job.account_id == account.id), same_identity),
+                   Job.status.in_(("preparing", "submitting", "unknown")), ActiveIdentityLock.job_id.is_(None),
                    UnknownRecovery.job_id.is_(None)).limit(1))
         if missing_owner or missing_lock:
             raise HTTPException(409, "存在待核查的历史任务，请先处理")
-        account, link = active_binding(db, user, device, installation)
-        if not account or account.active_job_id:
-            return {"job": None}
         jobs = db.scalars(select(Job).where(Job.user_id == user.id, Job.account_id == account.id,
             Job.status == "queued", Job.scheduled_at <= now()).order_by(Job.scheduled_at, Job.created_at).limit(10)).all()
         for job in jobs:
@@ -93,8 +153,7 @@ def create_router(api):
                     not hmac.compare_digest(job.content_hash, api.publication_hash(article))):
                 db.execute(update(Job).where(Job.id == job.id, Job.status == "queued").values(
                     status="failed", error="文章已修改或取消核对，请重新安排", updated_at=now()))
-                db.commit()
-                return {"job": None}
+                return no_job()
             digest = api.snapshot_content_hash(job.snapshot)
             duplicate = db.scalar(select(PublicationIdentityClaim.job_id).where(
                 PublicationIdentityClaim.identity_kind == link.identity_kind,
@@ -104,20 +163,20 @@ def create_router(api):
             if duplicate:
                 db.execute(update(Job).where(Job.id == job.id, Job.status == "queued").values(
                     status="duplicate_blocked", error="该百家号已有相同文章的发布风险记录", updated_at=now()))
-                db.commit()
-                return {"job": None}
+                return no_job()
             locked = db.execute(update(Account).where(Account.id == account.id, Account.user_id == user.id,
                                 Account.active_job_id.is_(None)).values(active_job_id=job.id))
             changed = db.execute(update(Job).where(Job.id == job.id, Job.user_id == user.id,
                                  Job.status == "queued").values(status="preparing", updated_at=now()))
             if locked.rowcount != 1 or changed.rowcount != 1:
                 db.rollback()
-                return {"job": None}
-            challenge = secrets.token_urlsafe(32)
+                return {"status": "pending", "recovery_only": True}
             db.add(JobDevice(job_id=job.id, device_id=device.id, identity_kind=link.identity_kind,
                              identity_value=link.identity_value, identity_name=link.identity_name))
             db.add(DesktopJobClosure(job_id=job.id, user_id=user.id, device_id=device.id,
-                                     challenge_hash=hashlib.sha256(challenge.encode()).hexdigest()))
+                                     challenge_hash=challenge_hash))
+            request.job_id = job.id
+            request.status = "complete"
             db.add(PublicationIdentityClaim(job_id=job.id, identity_kind=link.identity_kind,
                    identity_value=link.identity_value, article_id=job.article_id, content_hash=digest))
             db.add(ActiveIdentityLock(job_id=job.id, identity_kind=link.identity_kind,
@@ -126,10 +185,38 @@ def create_router(api):
                 db.commit()
             except IntegrityError:
                 db.rollback()
-                return {"job": None}
+                return {"status": "pending", "recovery_only": True}
             db.refresh(job)
-            return {"job": api.local_job_data(job, link), "close_challenge": challenge}
-        return {"job": None}
+            return {"job": api.local_job_data(job, link), "recovery_only": False}
+        return no_job()
+
+    @router.post("/claim/abandon")
+    def abandon_claim(data: ClaimInput, authorization: str | None = Header(default=None),
+                      x_device_token: str | None = Header(default=None), user: User = Depends(api.current_user),
+                      db: Session = Depends(api.db_session)):
+        device, _ = authorize(db, user, authorization, x_device_token)
+        request_hash = hashlib.sha256(data.request_id.encode()).hexdigest()
+        challenge_hash = hashlib.sha256(data.close_challenge.encode()).hexdigest()
+        request = db.scalar(select(DesktopClaimRequest).where(
+            DesktopClaimRequest.user_id == user.id, DesktopClaimRequest.device_id == device.id,
+            DesktopClaimRequest.request_hash == request_hash).with_for_update())
+        if not request:
+            raise HTTPException(404, "领取请求不存在")
+        if not hmac.compare_digest(request.challenge_hash, challenge_hash):
+            raise HTTPException(409, "领取请求与原记录不一致")
+        if request.job_id:
+            raise HTTPException(409, "请求已有任务，须按任务状态核查")
+        if request.status not in {"pending", "complete"}:
+            raise HTTPException(409, "领取请求状态异常，请人工核查")
+        if request.status == "pending":
+            changed = db.execute(update(DesktopClaimRequest).where(
+                DesktopClaimRequest.id == request.id, DesktopClaimRequest.status == "pending",
+                DesktopClaimRequest.job_id.is_(None)).values(status="complete"))
+            if changed.rowcount != 1:
+                db.rollback()
+                raise HTTPException(409, "领取请求已变化，请重试")
+            db.commit()
+        return {"job": None, "abandoned": True, "recovery_only": True}
 
     @router.get("/{job_id}/assets/{asset_id}")
     def asset(job_id: str, asset_id: str, authorization: str | None = Header(default=None),
@@ -149,10 +236,29 @@ def create_router(api):
                             headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
     @router.post("/{job_id}/state")
-    def state(job_id: str, data: api.StateInput, authorization: str | None = Header(default=None),
+    def state(job_id: str, data: StateEvent, authorization: str | None = Header(default=None),
               x_device_token: str | None = Header(default=None), user: User = Depends(api.current_user),
               db: Session = Depends(api.db_session)):
         device, installation = authorize(db, user, authorization, x_device_token)
+        owned = db.scalar(select(Job.id).join(JobDevice, JobDevice.job_id == Job.id)
+                          .join(DesktopJobClosure, DesktopJobClosure.job_id == Job.id)
+                          .where(Job.id == job_id, Job.user_id == user.id, JobDevice.device_id == device.id,
+                                 DesktopJobClosure.user_id == user.id, DesktopJobClosure.device_id == device.id))
+        if not owned:
+            raise HTTPException(404, "任务不存在或不属于本机")
+        event_hash = hashlib.sha256(data.event_id.encode()).hexdigest()
+        try:
+            payload = json.dumps({"state": data.state, "error": data.error, "details": data.details},
+                                 ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        except (TypeError, ValueError):
+            raise HTTPException(400, "任务状态数据无效") from None
+        payload_hash = hashlib.sha256(payload.encode()).hexdigest()
+        event = db.scalar(select(DesktopJobStateEvent).where(DesktopJobStateEvent.job_id == job_id,
+                          DesktopJobStateEvent.event_hash == event_hash))
+        if event:
+            if not hmac.compare_digest(event.payload_hash, payload_hash):
+                raise HTTPException(409, "状态请求与原记录不一致")
+            return {"ok": True, "state": event.state, "recovery_only": True}
         job, owner, _ = held_job(db, user, device, job_id)
         transitions = {"preparing": {"submitting", "needs_login", "failed"},
                        "submitting": {"confirmed", "unknown"}}
@@ -177,9 +283,15 @@ def create_router(api):
         if changed.rowcount != 1:
             db.rollback()
             raise HTTPException(409, "任务状态已变化")
+        db.add(DesktopJobStateEvent(job_id=job.id, event_hash=event_hash,
+                                    payload_hash=payload_hash, state=data.state))
         # Outcome alone never releases the account or publication identity lock.
-        db.commit()
-        return {"ok": True, "state": data.state}
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(409, "状态请求已存在，请以相同请求重试") from None
+        return {"ok": True, "state": data.state, "recovery_only": False}
 
     @router.post("/{job_id}/closed")
     def closed(job_id: str, data: ClosedReceipt, authorization: str | None = Header(default=None),

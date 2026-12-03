@@ -9,6 +9,7 @@ const path = require('node:path');
 
 const EDITOR = '/builder/rc/edit';
 const SETTINGS = '/builder/rc/settings/accountSet';
+const SUCCESS = '/builder/rc/clue';
 const AUTH_HOSTS = new Set(['passport.baidu.com', 'wappass.baidu.com', 'login.bce.baidu.com']);
 const METHODS = new Set([
   'Page.enable', 'Page.getFrameTree', 'Page.stopLoading', 'Page.reload',
@@ -19,6 +20,10 @@ const METHODS = new Set([
   'DOM.describeNode', 'DOM.getBoxModel', 'DOM.getFrameOwner', 'DOM.resolveNode', 'DOM.scrollIntoViewIfNeeded',
   'DOM.setFileInputFiles', 'Input.dispatchKeyEvent', 'Input.dispatchMouseEvent', 'Input.insertText',
 ]);
+const SUCCESS_READ_METHODS = new Set([
+  'Page.enable', 'Page.getFrameTree', 'Network.enable', 'Network.disable',
+  'Runtime.evaluate', 'Runtime.releaseObject', 'Runtime.releaseObjectGroup',
+]);
 
 function pageKind(value) {
   if (value === 'about:blank') return 'blank';
@@ -28,6 +33,7 @@ function pageKind(value) {
     if (url.hostname === 'baijiahao.baidu.com') {
       if (url.pathname === EDITOR) return 'editor';
       if (url.pathname === SETTINGS) return 'settings';
+      if (url.pathname === SUCCESS || url.pathname.startsWith(`${SUCCESS}/`)) return 'success';
     }
     if (AUTH_HOSTS.has(url.hostname)) return 'login';
   } catch {}
@@ -52,6 +58,9 @@ function createEditorTransport({ session, protectContents, onCreate, onDestroy, 
   const commands = new Set();
   let cleanupFailure = false;
   let confirmation;
+  let submissionSealed = false;
+  let submissionAttempted = false;
+  let submitAttempt;
   let selected = false;
   let closed = false;
   let space;
@@ -105,7 +114,7 @@ function createEditorTransport({ session, protectContents, onCreate, onDestroy, 
     space = undefined;
   }
   function addTarget(url = 'about:blank') {
-    if (closed) return Promise.reject(new Error('Preparation space is closed'));
+    if (closed || submissionSealed) return Promise.reject(new Error('Preparation space is closed for changes'));
     const pending = createTarget(url);
     creating.add(pending);
     pending.then(() => creating.delete(pending), () => creating.delete(pending));
@@ -127,16 +136,22 @@ function createEditorTransport({ session, protectContents, onCreate, onDestroy, 
       throw error;
     }
     const target = { id: targetId, view, sessionId: undefined, onMessage: undefined,
-      createAttempted: false, removed: false };
+      createAttempted: false, removed: false, successReadOnly: false };
     ownedTargets.add(target);
     try {
       protectContents(view.webContents);
       if (strictCleanup) view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
       for (const name of ['will-navigate', 'will-redirect']) {
         view.webContents.on(name, (event, urlValue, _inPlace, isMainFrame) => {
-          if ((event.isMainFrame ?? isMainFrame) !== false && !pageKind(event.url || urlValue)) event.preventDefault();
+          if ((event.isMainFrame ?? isMainFrame) === false) return;
+          const kind = pageKind(event.url || urlValue);
+          if (kind === 'success' && strictCleanup) target.successReadOnly = true;
+          if (!kind || (kind === 'success' && !strictCleanup) || (target.successReadOnly && kind !== 'success')) event.preventDefault();
         });
       }
+      view.webContents.on('did-navigate-in-page', (event, urlValue, isMainFrame) => {
+        if (isMainFrame !== false && pageKind(urlValue) === 'success' && strictCleanup) target.successReadOnly = true;
+      });
       target.onMessage = (_event, method, params, childSessionId) => {
         if (!target.sessionId || childSessionId) return;
         reply({ method, params, sessionId: target.sessionId });
@@ -202,10 +217,10 @@ function createEditorTransport({ session, protectContents, onCreate, onDestroy, 
         } catch { cleanupFailure = true; finish(); }
       });
       await Promise.all([...ownedTargets].map(destroyOne));
-      if (creating.size || commands.size) {
+      if (creating.size || commands.size || submitAttempt) {
         let timer;
         const settled = await Promise.race([
-          Promise.allSettled([...creating, ...commands]).then(() => true),
+          Promise.allSettled([...creating, ...commands, ...(submitAttempt ? [submitAttempt] : [])]).then(() => true),
           new Promise(resolve => { timer = setTimeout(() => resolve(false), Math.max(1, deadline - Date.now())); }),
         ]);
         clearTimeout(timer);
@@ -221,6 +236,57 @@ function createEditorTransport({ session, protectContents, onCreate, onDestroy, 
       return { confirmed: !cleanupFailure && creating.size === 0 && commands.size === 0 && allDestroyed };
     })().catch(() => ({ confirmed: false }));
     return confirmation;
+  }
+  function sealForSubmit({ targetId, x, y } = {}) {
+    if (!strictCleanup || closed || submissionSealed) throw new Error('Submission is unavailable');
+    if (typeof targetId !== 'string' || !Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0) {
+      throw new Error('Submission target is invalid');
+    }
+    const target = targets.get(targetId);
+    if (!target || target.view.webContents.isDestroyed() || pageKind(target.view.webContents.getURL()) !== 'editor') {
+      throw new Error('Submission target is unavailable');
+    }
+    submissionSealed = true;
+    submitAttempt = (async () => {
+      let timer;
+      const drained = await Promise.race([
+        Promise.allSettled([...creating, ...commands]).then(() => true),
+        new Promise(resolve => { timer = setTimeout(() => resolve(false), 10000); }),
+      ]);
+      clearTimeout(timer);
+      if (!drained || closed || creating.size || commands.size || target.view.webContents.isDestroyed() ||
+          pageKind(target.view.webContents.getURL()) !== 'editor') throw new Error('Submission could not be started');
+      const expression = `(() => {
+        const matches = [...document.querySelectorAll('button')].filter(el => {
+          const rect = el.getBoundingClientRect();
+          const style = getComputedStyle(el);
+          return rect.width > 0 && rect.height > 0 && style.display !== 'none' &&
+            style.visibility !== 'hidden' && (el.innerText || '').trim() === '发布';
+        });
+        if (matches.length !== 1 || matches[0].disabled) return false;
+        const rect = matches[0].getBoundingClientRect();
+        const hit = document.elementFromPoint(${JSON.stringify(x)}, ${JSON.stringify(y)});
+        return !!hit && (hit === matches[0] || matches[0].contains(hit)) &&
+          Math.abs(rect.left + rect.width / 2 - ${JSON.stringify(x)}) <= 1 &&
+          Math.abs(rect.top + rect.height / 2 - ${JSON.stringify(y)}) <= 1;
+      })()`;
+      const observed = await target.view.webContents.debugger.sendCommand('Runtime.evaluate', {
+        expression, returnByValue: true, throwOnSideEffect: true, disableBreaks: true,
+      });
+      if (closed || target.view.webContents.isDestroyed() || pageKind(target.view.webContents.getURL()) !== 'editor' ||
+          observed.exceptionDetails || observed.result?.value !== true) throw new Error('Submission target could not be confirmed');
+      try {
+        submissionAttempted = true;
+        await target.view.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+        await target.view.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+      } catch {
+        const error = new Error('Submission outcome is unknown');
+        error.code = 'SUBMISSION_OUTCOME_UNKNOWN';
+        throw error;
+      }
+      return { dispatched: true };
+    })();
+    return submitAttempt;
   }
   async function command(message) {
     assertSelected();
@@ -260,12 +326,23 @@ function createEditorTransport({ session, protectContents, onCreate, onDestroy, 
     }
     const target = sessions.get(sessionId);
     if (!target || target.view.webContents.isDestroyed()) throw new Error('Unknown target session');
+    const current = pageKind(target.view.webContents.getURL() || 'about:blank');
+    if (strictCleanup && current === 'success') target.successReadOnly = true;
+    if (target.successReadOnly || submissionSealed) {
+      if (!SUCCESS_READ_METHODS.has(method)) throw new Error('Success page permits read-only observation only');
+      if (method === 'Runtime.evaluate') {
+        if (typeof params.expression !== 'string' || !params.expression) throw new Error('Invalid observation');
+        return target.view.webContents.debugger.sendCommand(method, {
+          ...params, throwOnSideEffect: true, disableBreaks: true,
+        });
+      }
+      return target.view.webContents.debugger.sendCommand(method, params);
+    }
     if (method === 'Page.navigate') {
       if (!['editor', 'settings'].includes(pageKind(params.url)) || params.referrer) throw new Error('Navigation is limited to preparation pages');
       return target.view.webContents.debugger.sendCommand(method, { url: params.url });
     }
     if (!METHODS.has(method)) throw new Error(`Unsupported preparation command: ${method}`);
-    const current = pageKind(target.view.webContents.getURL() || 'about:blank');
     if (!current || current === 'login') throw new Error('Please sign in before preparing an article');
     if ((method.startsWith('Input.') || method === 'DOM.setFileInputFiles') && current !== 'editor') {
       throw new Error('Input is limited to the editor');
@@ -315,7 +392,8 @@ function createEditorTransport({ session, protectContents, onCreate, onDestroy, 
       }
     },
   };
-  return { ego, close, handoff, closeAndConfirm };
+  return { ego, close, handoff, closeAndConfirm, sealForSubmit,
+    wasSubmissionAttempted: () => submissionAttempted };
 }
 
 module.exports = { createEditorTransport };
