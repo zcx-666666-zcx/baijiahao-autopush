@@ -49,6 +49,70 @@ class AuthSession(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
 
 
+class Device(Base):
+    __tablename__ = "devices"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class AccountDevice(Base):
+    __tablename__ = "account_devices"
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"), primary_key=True)
+    device_id: Mapped[str] = mapped_column(ForeignKey("devices.id"), unique=True, index=True)
+    identity_kind: Mapped[str] = mapped_column(String(64), default="")
+    identity_value: Mapped[str] = mapped_column(String(255), default="")
+    identity_name: Mapped[str] = mapped_column(String(255), default="")
+    candidate_kind: Mapped[str] = mapped_column(String(64), default="")
+    candidate_value: Mapped[str] = mapped_column(String(255), default="")
+    candidate_name: Mapped[str] = mapped_column(String(255), default="")
+
+
+class JobDevice(Base):
+    __tablename__ = "job_devices"
+    job_id: Mapped[str] = mapped_column(ForeignKey("jobs.id"), primary_key=True)
+    device_id: Mapped[str] = mapped_column(ForeignKey("devices.id"), index=True)
+    identity_kind: Mapped[str] = mapped_column(String(64))
+    identity_value: Mapped[str] = mapped_column(String(255))
+    identity_name: Mapped[str] = mapped_column(String(255), default="")
+
+
+class PublicationIdentityClaim(Base):
+    __tablename__ = "publication_identity_claims"
+    job_id: Mapped[str] = mapped_column(ForeignKey("jobs.id"), primary_key=True)
+    identity_kind: Mapped[str] = mapped_column(String(64))
+    identity_value: Mapped[str] = mapped_column(String(255))
+    article_id: Mapped[str] = mapped_column(ForeignKey("articles.id"))
+    content_hash: Mapped[str] = mapped_column(String(64))
+
+
+class ActiveIdentityLock(Base):
+    __tablename__ = "active_identity_locks"
+    identity_kind: Mapped[str] = mapped_column(String(64), primary_key=True)
+    identity_value: Mapped[str] = mapped_column(String(255), primary_key=True)
+    job_id: Mapped[str] = mapped_column(ForeignKey("jobs.id"), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class UnknownRecovery(Base):
+    __tablename__ = "unknown_recoveries"
+    job_id: Mapped[str] = mapped_column(ForeignKey("jobs.id"), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    result: Mapped[str] = mapped_column(String(32))
+    note: Mapped[str] = mapped_column(String(1000))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+Index("uq_identity_article_claim", PublicationIdentityClaim.identity_kind,
+      PublicationIdentityClaim.identity_value, PublicationIdentityClaim.article_id, unique=True)
+Index("uq_identity_content_claim", PublicationIdentityClaim.identity_kind,
+      PublicationIdentityClaim.identity_value, PublicationIdentityClaim.content_hash, unique=True)
+
+
 class Article(Base):
     __tablename__ = "articles"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)

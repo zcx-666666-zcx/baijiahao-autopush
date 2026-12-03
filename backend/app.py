@@ -18,7 +18,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from backend.models import Account, Article, Asset, AuthSession, Base, DATA_DIR, GenerationPlan, GenerationRun, Job, SessionLocal, User, engine, now
+from backend.models import Account, AccountDevice, ActiveIdentityLock, Article, Asset, AuthSession, Base, DATA_DIR, Device, GenerationPlan, GenerationRun, Job, JobDevice, PublicationIdentityClaim, SessionLocal, UnknownRecovery, User, engine, now
 
 
 app = FastAPI(title="百家号助手")
@@ -66,9 +66,23 @@ def current_user(authorization: str | None = Header(default=None), db: Session =
 
 
 def worker_auth(authorization: str | None = Header(default=None)):
+    if os.getenv("CLOUD_PUBLISH_ENABLED", "false").lower() != "true":
+        raise HTTPException(403, "云端发布执行已关闭")
     configured = os.getenv("WORKER_TOKEN", "")
     if not configured or len(configured) < 32 or not hmac.compare_digest(bearer(authorization), configured):
         raise HTTPException(401, "执行器认证失败")
+
+
+def current_device(authorization: str | None = Header(default=None), db: Session = Depends(db_session)) -> Device:
+    token = bearer(authorization)
+    token_hash = hashlib.sha256(token.encode()).hexdigest()
+    device = db.scalar(select(Device).where(Device.token_hash == token_hash, Device.revoked.is_(False)))
+    if device is None:
+        raise HTTPException(401, "设备认证失败或已撤销")
+    if device.last_seen_at is None or device.last_seen_at < now() - timedelta(seconds=30):
+        device.last_seen_at = now()
+        db.commit()
+    return device
 
 
 def iso(value: datetime) -> str:
@@ -82,6 +96,12 @@ def article_hash(article: Article) -> str:
 
 def publication_hash(article: Article) -> str:
     content = {"title": article.title, "body": article.body, "asset_ids": article.asset_ids}
+    return hashlib.sha256(json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def snapshot_content_hash(snapshot: dict) -> str:
+    content = {"title": snapshot["title"], "body": snapshot["body"],
+               "asset_sha256": [item["sha256"] for item in snapshot.get("assets", [])]}
     return hashlib.sha256(json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -100,8 +120,12 @@ def public_asset(item):
             "size": item.size, "created_at": iso(item.created_at)}
 
 
-def public_account(item):
-    return {"id": item.id, "label": item.label, "status": item.status, "busy": bool(item.active_job_id), "created_at": iso(item.created_at)}
+def public_account(item, binding=None):
+    return {"id": item.id, "label": item.label, "status": item.status, "busy": bool(item.active_job_id), "created_at": iso(item.created_at),
+            "device_id": binding.device_id if binding else None,
+            "identity_verified": bool(binding and binding.identity_kind and binding.identity_value),
+            "identity": {"kind": binding.identity_kind, "value": binding.identity_value, "display_name": binding.identity_name} if binding and binding.identity_value else None,
+            "identity_candidate": {"kind": binding.candidate_kind, "value": binding.candidate_value, "display_name": binding.candidate_name} if binding and binding.candidate_value else None}
 
 
 def public_job(item):
@@ -145,6 +169,20 @@ class ArticlePatch(BaseModel):
 
 class AccountInput(BaseModel):
     label: str = Field(min_length=1, max_length=100)
+
+
+class DeviceInput(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+
+
+class AccountDeviceInput(BaseModel):
+    device_id: str | None = None
+
+
+class IdentityInput(BaseModel):
+    kind: str = Field(min_length=1, max_length=64, pattern=r"^[a-z0-9_]+$")
+    value: str = Field(min_length=1, max_length=255)
+    display_name: str = Field(default="", max_length=255)
 
 
 class JobInput(BaseModel):
@@ -196,6 +234,13 @@ class BrowserClosedInput(BaseModel):
     user_id: str
     session_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{16,80}$")
     status: str
+
+
+class UnknownRecoveryInput(BaseModel):
+    browser_closed: bool
+    reviewed: bool
+    result: str
+    note: str = Field(min_length=1, max_length=1000)
 
 
 @app.on_event("startup")
@@ -503,7 +548,7 @@ def asset_content(asset_id: str, user: User = Depends(current_user), db: Session
 
 @app.get("/api/accounts")
 def list_accounts(user: User = Depends(current_user), db: Session = Depends(db_session)):
-    return [public_account(a) for a in db.scalars(select(Account).where(Account.user_id == user.id).order_by(Account.created_at))]
+    return [public_account(a, db.get(AccountDevice, a.id)) for a in db.scalars(select(Account).where(Account.user_id == user.id).order_by(Account.created_at))]
 
 
 @app.post("/api/accounts", status_code=201)
@@ -516,6 +561,131 @@ def create_account(data: AccountInput, user: User = Depends(current_user), db: S
     db.add(obj)
     db.commit()
     return public_account(obj)
+
+
+def public_device(device):
+    return {"id": device.id, "name": device.name, "revoked": device.revoked,
+            "created_at": iso(device.created_at), "last_seen_at": iso(device.last_seen_at) if device.last_seen_at else None}
+
+
+def lock_account_for_binding(db, account):
+    locked = db.execute(update(Account).where(Account.id == account.id, Account.user_id == account.user_id,
+                        Account.active_job_id.is_(None)).values(active_job_id="binding"))
+    if locked.rowcount != 1:
+        db.rollback()
+        raise HTTPException(409, "账号正在执行任务")
+
+
+def unlock_account_for_binding(db, account):
+    db.execute(update(Account).where(Account.id == account.id, Account.active_job_id == "binding")
+               .values(active_job_id=None))
+
+
+@app.get("/api/devices")
+def list_devices(user: User = Depends(current_user), db: Session = Depends(db_session)):
+    return [public_device(device) for device in db.scalars(select(Device).where(Device.user_id == user.id).order_by(Device.created_at))]
+
+
+@app.post("/api/devices", status_code=201)
+def create_device(data: DeviceInput, user: User = Depends(current_user), db: Session = Depends(db_session)):
+    if not data.name.strip():
+        raise HTTPException(400, "设备名称不能为空")
+    if db.scalar(select(func.count()).select_from(Device).where(Device.user_id == user.id, Device.revoked.is_(False))) >= 10:
+        raise HTTPException(429, "设备数量已达上限")
+    token = secrets.token_urlsafe(48)
+    device = Device(user_id=user.id, name=data.name.strip(), token_hash=hashlib.sha256(token.encode()).hexdigest())
+    db.add(device)
+    db.commit()
+    return {"device": public_device(device), "device_token": token}
+
+
+@app.post("/api/devices/{device_id}/revoke")
+def revoke_device(device_id: str, user: User = Depends(current_user), db: Session = Depends(db_session)):
+    device = db.scalar(select(Device).where(Device.id == device_id, Device.user_id == user.id))
+    if device is None:
+        raise HTTPException(404, "设备不存在")
+    device.revoked = True
+    db.commit()
+    return public_device(device)
+
+
+@app.post("/api/accounts/{account_id}/device")
+def bind_account_device(account_id: str, data: AccountDeviceInput, user: User = Depends(current_user), db: Session = Depends(db_session)):
+    account = owned(db, Account, account_id, user)
+    lock_account_for_binding(db, account)
+    binding = db.get(AccountDevice, account.id)
+    if data.device_id is None:
+        if binding:
+            db.delete(binding)
+        unlock_account_for_binding(db, account)
+        db.commit()
+        db.refresh(account)
+        return public_account(account)
+    device = db.scalar(select(Device).where(Device.id == data.device_id, Device.user_id == user.id, Device.revoked.is_(False)))
+    if device is None:
+        raise HTTPException(404, "设备不存在或已撤销")
+    existing = db.scalar(select(AccountDevice).where(AccountDevice.device_id == device.id))
+    if existing and existing.account_id != account.id:
+        raise HTTPException(409, "验证期内一台设备只能绑定一个百家号账号")
+    if binding is None:
+        binding = AccountDevice(account_id=account.id, device_id=device.id)
+        db.add(binding)
+    elif binding.device_id != device.id:
+        binding.device_id = device.id
+        binding.identity_kind = binding.identity_value = binding.identity_name = ""
+        binding.candidate_kind = binding.candidate_value = binding.candidate_name = ""
+    unlock_account_for_binding(db, account)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "设备已绑定其他账号") from None
+    db.refresh(account)
+    return public_account(account, binding)
+
+
+@app.post("/api/device/accounts/{account_id}/identity")
+def report_account_identity(account_id: str, data: IdentityInput, device: Device = Depends(current_device), db: Session = Depends(db_session)):
+    binding = db.scalar(select(AccountDevice).where(AccountDevice.account_id == account_id, AccountDevice.device_id == device.id))
+    account = db.scalar(select(Account).where(Account.id == account_id, Account.user_id == device.user_id))
+    if not account or not binding:
+        raise HTTPException(404, "账号未绑定到该设备")
+    lock_account_for_binding(db, account)
+    binding = db.scalar(select(AccountDevice).where(AccountDevice.account_id == account_id,
+                        AccountDevice.device_id == device.id).execution_options(populate_existing=True))
+    if not binding:
+        raise HTTPException(409, "设备绑定已变化")
+    if not data.value.strip() or any(ord(c) < 32 for c in data.value + data.display_name):
+        raise HTTPException(400, "账号身份无效")
+    if data.kind != "baijiahao_id_sha256_v1" or not re.fullmatch(r"[0-9a-f]{64}", data.value):
+        raise HTTPException(400, "不支持的账号身份格式")
+    if (binding.identity_kind, binding.identity_value) != (data.kind, data.value):
+        binding.identity_kind = binding.identity_value = binding.identity_name = ""
+    binding.candidate_kind, binding.candidate_value, binding.candidate_name = data.kind, data.value.strip(), data.display_name.strip()
+    unlock_account_for_binding(db, account)
+    db.commit()
+    return {"pending_confirmation": True}
+
+
+@app.post("/api/accounts/{account_id}/identity/confirm")
+def confirm_account_identity(account_id: str, data: IdentityInput, user: User = Depends(current_user), db: Session = Depends(db_session)):
+    account = owned(db, Account, account_id, user)
+    binding = db.get(AccountDevice, account.id)
+    if not binding:
+        raise HTTPException(409, "账号未绑定或正在执行任务")
+    lock_account_for_binding(db, account)
+    binding = db.scalar(select(AccountDevice).where(AccountDevice.account_id == account_id)
+                        .execution_options(populate_existing=True))
+    if not binding:
+        raise HTTPException(409, "设备绑定已变化")
+    if (data.kind, data.value, data.display_name) != (binding.candidate_kind, binding.candidate_value, binding.candidate_name):
+        raise HTTPException(409, "设备报告的账号身份已变化，请重新确认")
+    binding.identity_kind, binding.identity_value, binding.identity_name = data.kind, data.value, data.display_name
+    binding.candidate_kind = binding.candidate_value = binding.candidate_name = ""
+    unlock_account_for_binding(db, account)
+    db.commit()
+    db.refresh(account)
+    return public_account(account, binding)
 
 
 @app.get("/api/jobs")
@@ -584,33 +754,170 @@ def mark_job_unknown(job_id: str, user: User = Depends(current_user), db: Sessio
     return {"id": obj.id, "status": "unknown", "account_locked": True}
 
 
-@app.post("/internal/worker/claim", dependencies=[Depends(worker_auth)])
-def claim(db: Session = Depends(db_session)):
-    candidates = db.scalars(select(Job).where(Job.status == "queued", Job.scheduled_at <= now())
-                            .order_by(Job.scheduled_at, Job.created_at).limit(100)).all()
-    for job in candidates:
-        account_locked = db.execute(update(Account).where(Account.id == job.account_id, Account.user_id == job.user_id,
-                                    Account.active_job_id.is_(None), Account.status == "connected")
-                                    .values(active_job_id=job.id))
-        if account_locked.rowcount != 1:
+@app.post("/api/jobs/{job_id}/release-unknown")
+def release_unknown(job_id: str, data: UnknownRecoveryInput, user: User = Depends(current_user), db: Session = Depends(db_session)):
+    job = owned(db, Job, job_id, user)
+    if not data.browser_closed or not data.reviewed or data.result not in {"published", "not_found", "unconfirmed"} or not data.note.strip():
+        raise HTTPException(400, "请确认本机浏览器已关闭并填写核查结果")
+    if job.status != "unknown":
+        raise HTTPException(409, "仅可处理结果未知的任务")
+    if not db.get(PublicationIdentityClaim, job.id):
+        raise HTTPException(409, "缺少文章防重复记录，请联系管理员核查")
+    lock = db.scalar(select(ActiveIdentityLock).where(ActiveIdentityLock.job_id == job.id))
+    if not lock:
+        raise HTTPException(409, "任务没有可释放的身份锁")
+    db.add(UnknownRecovery(job_id=job.id, user_id=user.id, result=data.result, note=data.note.strip()))
+    db.delete(lock)
+    db.execute(update(Account).where(Account.id == job.account_id, Account.user_id == user.id,
+               Account.active_job_id == job.id).values(active_job_id=None))
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "任务已经处理，请刷新状态") from None
+    return {"id": job.id, "status": "unknown", "identity_lock_released": True}
+
+
+def local_job_data(job, binding):
+    assets = [{"id": a["id"], "content_type": a["content_type"], "sha256": a["sha256"]}
+              for a in job.snapshot.get("assets", [])]
+    return {"id": job.id, "user_id": job.user_id, "account_id": job.account_id,
+            "article_id": job.article_id, "status": job.status, "title": job.snapshot["title"],
+            "body": job.snapshot["body"], "facts": job.snapshot["facts"], "assets": assets,
+            "expected_identity": {"kind": binding.identity_kind, "value": binding.identity_value,
+                                  "display_name": binding.identity_name}}
+
+
+@app.get("/api/device/me")
+def device_me(device: Device = Depends(current_device), db: Session = Depends(db_session)):
+    binding = db.scalar(select(AccountDevice).where(AccountDevice.device_id == device.id))
+    account = db.scalar(select(Account).where(Account.id == binding.account_id, Account.user_id == device.user_id)) if binding else None
+    return {"device": public_device(device), "account": public_account(account, binding) if account else None}
+
+
+@app.post("/api/device/claim")
+def device_claim(device: Device = Depends(current_device), db: Session = Depends(db_session)):
+    legacy_risk = db.scalar(select(Job.id).outerjoin(JobDevice, JobDevice.job_id == Job.id).where(
+        Job.status.in_(["preparing", "submitting", "confirmed", "unknown"]), JobDevice.job_id.is_(None)).limit(1))
+    if legacy_risk:
+        raise HTTPException(409, "存在缺少身份归属的历史发布风险记录，须先由管理员核查迁移")
+    unlocked_risk = db.scalar(select(Job.id).join(JobDevice, JobDevice.job_id == Job.id)
+                              .outerjoin(ActiveIdentityLock, ActiveIdentityLock.job_id == Job.id)
+                              .outerjoin(UnknownRecovery, UnknownRecovery.job_id == Job.id)
+                              .where(Job.status.in_(["preparing", "submitting", "unknown"]),
+                                     ActiveIdentityLock.job_id.is_(None), UnknownRecovery.job_id.is_(None)).limit(1))
+    if unlocked_risk:
+        raise HTTPException(409, "存在缺少身份执行锁的历史任务，须先由管理员核查迁移")
+    active = db.execute(update(Device).where(Device.id == device.id, Device.revoked.is_(False)).values(last_seen_at=now()))
+    if active.rowcount != 1:
+        db.rollback()
+        raise HTTPException(401, "设备认证失败或已撤销")
+    binding = db.scalar(select(AccountDevice).where(AccountDevice.device_id == device.id))
+    if not binding or not binding.identity_kind or not binding.identity_value:
+        return {"job": None}
+    account = db.scalar(select(Account).where(Account.id == binding.account_id, Account.user_id == device.user_id))
+    if account is None or account.active_job_id:
+        return {"job": None}
+    jobs = db.scalars(select(Job).where(Job.user_id == device.user_id, Job.account_id == account.id,
+                      Job.status == "queued", Job.scheduled_at <= now()).order_by(Job.scheduled_at, Job.created_at).limit(10)).all()
+    for job in jobs:
+        locked = db.execute(update(Account).where(Account.id == account.id, Account.user_id == device.user_id,
+                            Account.active_job_id.is_(None)).values(active_job_id=job.id))
+        if locked.rowcount != 1:
             db.rollback()
-            continue
-        claimed = db.execute(update(Job).where(Job.id == job.id, Job.status == "queued")
-                             .values(status="preparing", updated_at=now()))
+            return {"job": None}
+        binding = db.scalar(select(AccountDevice).where(AccountDevice.account_id == account.id,
+                            AccountDevice.device_id == device.id).execution_options(populate_existing=True))
+        valid_device = db.scalar(select(Device.id).where(Device.id == device.id, Device.revoked.is_(False)))
+        if not binding or not valid_device or not binding.identity_kind or not binding.identity_value:
+            db.rollback()
+            return {"job": None}
+        claimed = db.execute(update(Job).where(Job.id == job.id, Job.user_id == device.user_id,
+                             Job.status == "queued").values(status="preparing", updated_at=now()))
         if claimed.rowcount != 1:
             db.rollback()
             continue
-        db.commit()
-        return {"job": {"id": job.id, "user_id": job.user_id, "account_id": job.account_id,
-                        "article_id": job.article_id, **job.snapshot}}
+        db.add(JobDevice(job_id=job.id, device_id=device.id, identity_kind=binding.identity_kind,
+                         identity_value=binding.identity_value, identity_name=binding.identity_name))
+        digest = snapshot_content_hash(job.snapshot)
+        prior_jobs = db.scalars(select(Job).join(PublicationIdentityClaim, PublicationIdentityClaim.job_id == Job.id).where(
+            PublicationIdentityClaim.identity_kind == binding.identity_kind,
+            PublicationIdentityClaim.identity_value == binding.identity_value)).all()
+        if any(snapshot_content_hash(prior.snapshot) == digest for prior in prior_jobs):
+            db.rollback()
+            db.execute(update(Job).where(Job.id == job.id, Job.status == "queued").values(
+                status="duplicate_blocked", error="同一百家号身份已有相同内容的发布风险记录", updated_at=now()))
+            db.commit()
+            continue
+        db.add(PublicationIdentityClaim(job_id=job.id, identity_kind=binding.identity_kind,
+               identity_value=binding.identity_value, article_id=job.article_id, content_hash=digest))
+        db.add(ActiveIdentityLock(job_id=job.id, identity_kind=binding.identity_kind,
+                                identity_value=binding.identity_value))
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            conflict = db.scalar(select(PublicationIdentityClaim.job_id).where(
+                PublicationIdentityClaim.identity_kind == binding.identity_kind,
+                PublicationIdentityClaim.identity_value == binding.identity_value,
+                or_(PublicationIdentityClaim.article_id == job.article_id,
+                    PublicationIdentityClaim.content_hash == digest)).limit(1))
+            if conflict:
+                db.execute(update(Job).where(Job.id == job.id, Job.status == "queued")
+                           .values(status="duplicate_blocked", error="同一百家号身份已有相同内容或文章的发布风险记录", updated_at=now()))
+            db.commit()
+            continue
+        db.refresh(job)
+        return {"job": local_job_data(job, binding)}
     return {"job": None}
 
 
-@app.post("/internal/worker/jobs/{job_id}/state", dependencies=[Depends(worker_auth)])
-def worker_state(job_id: str, data: StateInput, db: Session = Depends(db_session)):
-    job = db.get(Job, job_id)
+def device_job(db, job_id, device):
+    job = db.scalar(select(Job).join(JobDevice, JobDevice.job_id == Job.id).where(
+        Job.id == job_id, Job.user_id == device.user_id, JobDevice.device_id == device.id))
     if job is None:
-        raise HTTPException(404, "任务不存在")
+        raise HTTPException(404, "任务不存在或不属于该设备")
+    return job
+
+
+@app.get("/api/device/jobs/active")
+def device_active_jobs(device: Device = Depends(current_device), db: Session = Depends(db_session)):
+    jobs = db.scalars(select(Job).join(JobDevice, JobDevice.job_id == Job.id).where(
+        Job.user_id == device.user_id, JobDevice.device_id == device.id,
+        Job.status.in_(["preparing", "submitting", "unknown"]))).all()
+    return [{"id": job.id, "account_id": job.account_id, "status": job.status} for job in jobs]
+
+
+@app.post("/api/device/jobs/{job_id}/recover")
+def device_recover_job(job_id: str, device: Device = Depends(current_device), db: Session = Depends(db_session)):
+    job = device_job(db, job_id, device)
+    claimed = db.get(JobDevice, job.id)
+    if not claimed or job.status not in {"preparing", "submitting", "unknown"}:
+        raise HTTPException(409, "任务不处于可查看状态")
+    return {"job": local_job_data(job, claimed)}
+
+
+@app.get("/api/device/jobs/{job_id}/assets/{asset_id}")
+def device_job_asset(job_id: str, asset_id: str, device: Device = Depends(current_device), db: Session = Depends(db_session)):
+    job = device_job(db, job_id, device)
+    if job.status != "preparing":
+        raise HTTPException(409, "任务不处于准备阶段")
+    item = next((a for a in job.snapshot.get("assets", []) if a.get("id") == asset_id), None)
+    asset = db.scalar(select(Asset).where(Asset.id == asset_id, Asset.user_id == device.user_id))
+    if not item or not asset or not hmac.compare_digest(item["sha256"], asset.sha256):
+        raise HTTPException(404, "素材不属于该任务")
+    if not Path(asset.path).is_file():
+        raise HTTPException(404, "图片文件不存在")
+    return FileResponse(asset.path, media_type=asset.content_type,
+                        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@app.post("/internal/worker/claim", dependencies=[Depends(worker_auth)])
+def claim(db: Session = Depends(db_session)):
+    raise HTTPException(403, "云端发布执行已停用")
+
+
+def transition_job(job, data, db):
     allowed = {"preparing": {"submitting", "needs_login", "failed"},
                "submitting": {"confirmed", "unknown"}}
     if data.state not in allowed.get(job.status, set()):
@@ -622,7 +929,7 @@ def worker_state(job_id: str, data: StateInput, db: Session = Depends(db_session
                 and data.details.get("evidence") in ("success_url", "success_text")):
             raise HTTPException(400, "缺少可核验的发布凭据")
     old_state = job.status
-    changed = db.execute(update(Job).where(Job.id == job_id, Job.status == old_state)
+    changed = db.execute(update(Job).where(Job.id == job.id, Job.status == old_state)
                          .values(status=data.state, error=data.error, evidence=data.details, updated_at=now()))
     if changed.rowcount != 1:
         db.rollback()
@@ -632,8 +939,41 @@ def worker_state(job_id: str, data: StateInput, db: Session = Depends(db_session
         if data.state == "needs_login":
             values["status"] = "login_required"
         db.execute(update(Account).where(Account.id == job.account_id, Account.active_job_id == job.id).values(**values))
+        if data.state in {"confirmed", "needs_login", "failed"}:
+            identity_lock = db.scalar(select(ActiveIdentityLock).where(ActiveIdentityLock.job_id == job.id))
+            if identity_lock:
+                db.delete(identity_lock)
+        if data.state in {"needs_login", "failed"} and old_state == "preparing":
+            claim = db.get(PublicationIdentityClaim, job.id)
+            if claim:
+                db.delete(claim)
     db.commit()
     return {"ok": True, "state": data.state}
+
+
+@app.post("/api/device/jobs/{job_id}/state")
+def device_job_state(job_id: str, data: StateInput, device: Device = Depends(current_device), db: Session = Depends(db_session)):
+    active = db.execute(update(Device).where(Device.id == device.id, Device.revoked.is_(False)).values(last_seen_at=now()))
+    if active.rowcount != 1:
+        db.rollback()
+        raise HTTPException(401, "设备认证失败或已撤销")
+    job = device_job(db, job_id, device)
+    binding = db.scalar(select(AccountDevice).where(AccountDevice.account_id == job.account_id,
+                                                    AccountDevice.device_id == device.id))
+    account = db.scalar(select(Account).where(Account.id == job.account_id, Account.user_id == device.user_id))
+    if not binding or not account or account.active_job_id != job.id:
+        raise HTTPException(409, "设备未持有该任务")
+    claimed = db.get(JobDevice, job.id)
+    if data.state == "submitting":
+        observed = data.details.get("observed_identity")
+        if not isinstance(observed, dict) or observed.get("kind") != claimed.identity_kind or observed.get("value") != claimed.identity_value:
+            raise HTTPException(409, "百家号身份未通过核对")
+    return transition_job(job, data, db)
+
+
+@app.post("/internal/worker/jobs/{job_id}/state", dependencies=[Depends(worker_auth)])
+def worker_state(job_id: str, data: StateInput, db: Session = Depends(db_session)):
+    raise HTTPException(403, "云端发布执行已停用")
 
 
 @app.post("/internal/worker/sessions/{account_id}/closed", dependencies=[Depends(worker_auth)])
@@ -679,22 +1019,7 @@ def browser_status(account_id: str, user: User = Depends(current_user), db: Sess
 @app.post("/api/accounts/{account_id}/browser/start")
 async def browser_start(account_id: str, data: BrowserSessionInput | None = None,
                         user: User = Depends(current_user), db: Session = Depends(db_session)):
-    account = owned(db, Account, account_id, user)
-    if account.active_job_id is None:
-        session_id = (data.session_id if data else None) or secrets.token_urlsafe(18)
-        changed = db.execute(update(Account).where(Account.id == account.id, Account.active_job_id.is_(None))
-                             .values(active_job_id="login:" + session_id))
-        if changed.rowcount != 1:
-            db.rollback()
-            raise HTTPException(409, "账号正在使用")
-        db.commit()
-    elif not account.active_job_id.startswith("login:"):
-        raise HTTPException(409, "该账号正在执行发布任务")
-    session_id = account.active_job_id[6:]
-    response = await worker_request("POST", f"/sessions/{account.id}/start", {"user_id": user.id, "session_id": session_id})
-    result = response.json()
-    result["session_id"] = session_id
-    return result
+    raise HTTPException(403, "云端浏览器已关闭")
 
 
 @app.get("/api/accounts/{account_id}/browser/screenshot")
