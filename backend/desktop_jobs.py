@@ -5,7 +5,6 @@ import hmac
 import json
 import os
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import FileResponse
@@ -18,6 +17,7 @@ from backend.models import (Account, AccountDeviceLink, AccountIdentity, ActiveI
                             Article, Asset, DesktopClaimRequest, DesktopJobClosure, DesktopJobStateEvent,
                             Job, JobDevice, PublicationIdentityClaim, SchemaMigration, UnknownRecovery, User, now)
 from backend.migrations.desktop_job_protocol import VERSION as JOB_PROTOCOL_VERSION
+from backend.publication_evidence import valid_submission_evidence
 
 
 class ClosedReceipt(BaseModel):
@@ -272,11 +272,10 @@ def create_router(api):
                     not isinstance(observed, dict) or observed.get("kind") != owner.identity_kind or
                     observed.get("value") != owner.identity_value):
                 raise HTTPException(409, "百家号身份未通过核对")
+            if not api.approved_job_article_matches(db, job, user.id):
+                raise HTTPException(409, "文章已修改或取消核对，请重新安排")
         if data.state == "confirmed":
-            url = urlsplit(str(data.details.get("url", "")))
-            if not (url.scheme == "https" and url.hostname == "baijiahao.baidu.com" and
-                    not url.username and not url.password and data.details.get("publish_confirmed") is True and
-                    data.details.get("clicked") is True and data.details.get("evidence") in ("success_url", "success_text")):
+            if not valid_submission_evidence(data.details):
                 raise HTTPException(400, "缺少可核验的发布凭据")
         changed = db.execute(update(Job).where(Job.id == job.id, Job.status == job.status).values(
             status=data.state, error=data.error, evidence=data.details, updated_at=now()))

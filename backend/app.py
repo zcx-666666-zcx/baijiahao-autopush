@@ -6,7 +6,6 @@ import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
@@ -20,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from backend.models import Account, AccountDevice, AccountDeviceLink, AccountIdentity, ActiveIdentityLock, Article, Asset, AuthSession, Base, DATA_DIR, DesktopIdentityCandidate, DesktopInstallation, DesktopJobClosure, Device, GenerationPlan, GenerationRun, Job, JobDevice, PublicationIdentityClaim, SchemaMigration, SessionLocal, UnknownRecovery, User, engine, now
 from backend.migrations.multi_device import VERSION as MULTI_DEVICE_MIGRATION_VERSION
+from backend.publication_evidence import valid_submission_evidence
 
 
 app = FastAPI(title="百家号助手")
@@ -104,6 +104,23 @@ def snapshot_content_hash(snapshot: dict) -> str:
     content = {"title": snapshot["title"], "body": snapshot["body"],
                "asset_sha256": [item["sha256"] for item in snapshot.get("assets", [])]}
     return hashlib.sha256(json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def approved_job_article_matches(db, job, user_id):
+    article = db.scalar(select(Article).where(Article.id == job.article_id,
+                        Article.user_id == user_id).with_for_update())
+    snapshot = job.snapshot
+    try:
+        claim = db.get(PublicationIdentityClaim, job.id)
+        snapshot_ids = [asset["id"] for asset in snapshot["assets"]]
+        return (article is not None and bool(article.approval_hash) and
+                hmac.compare_digest(article.approval_hash, article_hash(article)) and
+                hmac.compare_digest(job.content_hash, publication_hash(article)) and
+                snapshot["title"] == article.title and snapshot["body"] == article.body and
+                snapshot["facts"] == article.facts and snapshot_ids == article.asset_ids and
+                claim is not None and hmac.compare_digest(claim.content_hash, snapshot_content_hash(snapshot)))
+    except (KeyError, TypeError, ValueError):
+        return False
 
 
 def public_user(user):
@@ -375,7 +392,9 @@ def create_article(data: ArticleInput, user: User = Depends(current_user), db: S
 
 
 @app.patch("/api/articles/{article_id}")
-def edit_article(article_id: str, data: ArticlePatch, user: User = Depends(current_user), db: Session = Depends(db_session)):
+def edit_article(article_id: str, data: ArticlePatch, authorization: str | None = Header(default=None),
+                 user: User = Depends(current_user), db: Session = Depends(db_session)):
+    lock_article_changes(db, user, article_id, authorization)
     obj = owned(db, Article, article_id, user)
     values = data.model_dump(exclude_unset=True)
     if any(value is None for value in values.values()):
@@ -392,7 +411,9 @@ def edit_article(article_id: str, data: ArticlePatch, user: User = Depends(curre
 
 
 @app.post("/api/articles/{article_id}/approve")
-def approve_article(article_id: str, user: User = Depends(current_user), db: Session = Depends(db_session)):
+def approve_article(article_id: str, authorization: str | None = Header(default=None),
+                    user: User = Depends(current_user), db: Session = Depends(db_session)):
+    lock_article_changes(db, user, article_id, authorization)
     obj = owned(db, Article, article_id, user)
     if not obj.title.strip() or not obj.body.strip() or not obj.facts.strip():
         raise HTTPException(400, "审批前请填写标题、正文和事实依据")
@@ -403,13 +424,24 @@ def approve_article(article_id: str, user: User = Depends(current_user), db: Ses
 
 
 @app.delete("/api/articles/{article_id}")
-def delete_article(article_id: str, user: User = Depends(current_user), db: Session = Depends(db_session)):
+def delete_article(article_id: str, authorization: str | None = Header(default=None),
+                   user: User = Depends(current_user), db: Session = Depends(db_session)):
+    lock_article_changes(db, user, article_id, authorization)
     obj = owned(db, Article, article_id, user)
     if db.scalar(select(Job.id).where(Job.article_id == obj.id).limit(1)):
         raise HTTPException(409, "文章已有发布记录，不能删除")
     db.delete(obj)
     db.commit()
     return {"ok": True}
+
+
+def lock_article_changes(db, user, article_id, authorization):
+    # Serialize edits with the task's submitting transition for this user.
+    bearer(authorization)
+    lock_desktop_user(db, user, authorization)
+    if db.scalar(select(Job.id).where(Job.user_id == user.id, Job.article_id == article_id,
+                                      Job.status == "submitting").limit(1)):
+        raise HTTPException(409, "文章正在提交，请稍后再修改")
 
 
 @app.post("/api/generation")
@@ -1192,10 +1224,7 @@ def transition_job(job, data, db):
     if data.state not in allowed.get(job.status, set()):
         raise HTTPException(409, "任务状态不能转换")
     if data.state == "confirmed":
-        url = urlsplit(str(data.details.get("url", "")))
-        if not (url.scheme == "https" and url.hostname == "baijiahao.baidu.com" and not url.username and not url.password
-                and data.details.get("publish_confirmed") is True and data.details.get("clicked") is True
-                and data.details.get("evidence") in ("success_url", "success_text")):
+        if not valid_submission_evidence(data.details):
             raise HTTPException(400, "缺少可核验的发布凭据")
     old_state = job.status
     changed = db.execute(update(Job).where(Job.id == job.id, Job.status == old_state)
@@ -1222,6 +1251,10 @@ def transition_job(job, data, db):
 
 @app.post("/api/device/jobs/{job_id}/state")
 def device_job_state(job_id: str, data: StateInput, device: Device = Depends(current_device), db: Session = Depends(db_session)):
+    user = db.get(User, device.user_id)
+    if not user:
+        raise HTTPException(401, "设备认证失败或已撤销")
+    lock_desktop_user(db, user)
     active = db.execute(update(Device).where(Device.id == device.id, Device.revoked.is_(False)).values(last_seen_at=now()))
     if active.rowcount != 1:
         db.rollback()
@@ -1239,6 +1272,8 @@ def device_job_state(job_id: str, data: StateInput, device: Device = Depends(cur
         observed = data.details.get("observed_identity")
         if not isinstance(observed, dict) or observed.get("kind") != claimed.identity_kind or observed.get("value") != claimed.identity_value:
             raise HTTPException(409, "百家号身份未通过核对")
+        if not approved_job_article_matches(db, job, device.user_id):
+            raise HTTPException(409, "文章已修改或取消核对，请重新安排")
     return transition_job(job, data, db)
 
 
