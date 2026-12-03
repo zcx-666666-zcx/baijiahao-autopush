@@ -156,6 +156,7 @@ function createBrowserCore({ window, bounds, onNavigationStateChange = () => {} 
     assertIdle();
     const partition = accountPartition(account);
     if (active?.partition === partition && !active.view.webContents.isDestroyed()) {
+      if (options.visible === false) closePopups();
       active.visible = options.visible !== false;
       active.view.setVisible(active.visible);
       active.view.setBounds(rect);
