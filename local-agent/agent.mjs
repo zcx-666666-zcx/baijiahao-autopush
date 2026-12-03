@@ -114,7 +114,7 @@ async function callDevice(config, endpoint, payload) {
 async function inspectIdentity() {
   const script = await fs.readFile(identityScript, 'utf8');
   return await new Promise((resolve, reject) => {
-    const child = spawn('ego-browser', ['nodejs'], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+    const child = spawn('ego-browser', ['nodejs'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     let output = '';
     let done = false;
     const timer = setTimeout(() => { child.kill(); finish(new Error('身份核验超时，请检查浏览器任务空间')); }, 90000);
@@ -124,7 +124,9 @@ async function inspectIdentity() {
       clearTimeout(timer);
       if (error) reject(error); else resolve(value);
     }
-    child.stdout.on('data', chunk => { output = (output + chunk.toString()).slice(-32768); });
+    const collect = chunk => { output = (output + chunk.toString()).slice(-32768); };
+    child.stdout.on('data', collect);
+    child.stderr.on('data', collect);
     child.once('error', () => finish(new Error('无法启动 ego-browser')));
     child.once('close', code => {
       const line = output.split(/\r?\n/).find(value => value.startsWith('LOCAL_IDENTITY_RESULT '));
@@ -229,12 +231,14 @@ async function runBrowserJob(config, job, imageFiles) {
     script = parts.join('\n');
   } catch (error) { server.close(); throw error; }
   return await new Promise((resolve, reject) => {
-    const child = spawn('ego-browser', ['nodejs'], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+    const child = spawn('ego-browser', ['nodejs'], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     let output = ''; let finished = false;
     const timer = setTimeout(() => child.kill(), 10 * 60 * 1000);
     const stop = () => child.kill();
     process.once('SIGINT', stop); process.once('SIGTERM', stop);
-    child.stdout.on('data', chunk => { output = (output + chunk.toString()).slice(-32768); });
+    const collect = chunk => { output = (output + chunk.toString()).slice(-32768); };
+    child.stdout.on('data', collect);
+    child.stderr.on('data', collect);
     const finish = error => {
       if (finished) return; finished = true;
       clearTimeout(timer); server.close(); process.off('SIGINT', stop); process.off('SIGTERM', stop);
