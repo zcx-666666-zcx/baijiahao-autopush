@@ -153,6 +153,11 @@ class Credentials(BaseModel):
     password: str = Field(min_length=10, max_length=128)
 
 
+class LoginCredentials(BaseModel):
+    username: str = Field(min_length=3, max_length=64)
+    password: str = Field(min_length=8, max_length=128)
+
+
 class ArticleInput(BaseModel):
     title: str = Field(default="", max_length=200)
     body: str = Field(default="", max_length=50000)
@@ -292,7 +297,7 @@ def register(data: Credentials, db: Session = Depends(db_session)):
 
 
 @app.post("/api/auth/login")
-def login(data: Credentials, db: Session = Depends(db_session)):
+def login(data: LoginCredentials, db: Session = Depends(db_session)):
     user = db.scalar(select(User).where(User.username == data.username.strip()))
     if user and user.login_locked_until and user.login_locked_until > now():
         raise HTTPException(429, "登录尝试过多，请稍后再试")
