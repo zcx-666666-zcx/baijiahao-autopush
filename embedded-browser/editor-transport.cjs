@@ -34,7 +34,7 @@ function pageKind(value) {
   return null;
 }
 
-function createEditorTransport({ session, protectContents, onCreate, onDestroy, allowedFiles }) {
+function createEditorTransport({ session, protectContents, onCreate, onDestroy, allowedFiles, strictCleanup = false }) {
   if (!session || typeof protectContents !== 'function' || typeof onCreate !== 'function' ||
       typeof onDestroy !== 'function' || !Array.isArray(allowedFiles)) {
     throw new TypeError('Editor transport requires an account session, view callbacks, and allowed files');
@@ -47,6 +47,11 @@ function createEditorTransport({ session, protectContents, onCreate, onDestroy, 
   }));
   const targets = new Map();
   const sessions = new Map();
+  const ownedTargets = new Set();
+  const creating = new Set();
+  const commands = new Set();
+  let cleanupFailure = false;
+  let confirmation;
   let selected = false;
   let closed = false;
   let space;
@@ -71,11 +76,20 @@ function createEditorTransport({ session, protectContents, onCreate, onDestroy, 
     const contents = target.view.webContents;
     if (!contents.isDestroyed()) {
       contents.debugger.removeListener('message', target.onMessage);
-      try { if (contents.debugger.isAttached()) contents.debugger.detach(); } catch {}
+      try { if (contents.debugger.isAttached()) contents.debugger.detach(); } catch { if (strictCleanup) cleanupFailure = true; }
     }
     if (!retain) {
-      try { onDestroy(target.view); } finally {
-        if (!contents.isDestroyed()) contents.close({ waitForBeforeUnload: false });
+      try {
+        if (!strictCleanup || !target.removed) {
+          onDestroy(target.view);
+          target.removed = true;
+        }
+      } catch (error) {
+        if (strictCleanup) cleanupFailure = true;
+        throw error;
+      } finally {
+        try { if (!contents.isDestroyed()) contents.close({ waitForBeforeUnload: false }); }
+        catch (error) { if (strictCleanup) cleanupFailure = true; throw error; }
       }
     }
     if (activeId === target.id) activeId = targets.keys().next().value;
@@ -86,21 +100,38 @@ function createEditorTransport({ session, protectContents, onCreate, onDestroy, 
     closed = true;
     selected = false;
     for (const target of [...targets.values()]) {
-      try { drop(target); } catch {}
+      try { drop(target); } catch { if (strictCleanup) cleanupFailure = true; }
     }
     space = undefined;
   }
-  async function addTarget(url = 'about:blank') {
+  function addTarget(url = 'about:blank') {
+    if (closed) return Promise.reject(new Error('Preparation space is closed'));
+    const pending = createTarget(url);
+    creating.add(pending);
+    pending.then(() => creating.delete(pending), () => creating.delete(pending));
+    return pending;
+  }
+  async function createTarget(url) {
     if (url !== 'about:blank' && !['editor', 'settings'].includes(pageKind(url))) {
       throw new Error('Unsupported preparation page');
     }
     if (targets.size >= 4) throw new Error('Too many preparation pages');
-    const view = new WebContentsView({ webPreferences: {
-      session, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true,
-    } });
-    const target = { id: randomBytes(16).toString('hex'), view, sessionId: undefined, onMessage: undefined };
+    const targetId = randomBytes(16).toString('hex');
+    let view;
+    try {
+      view = new WebContentsView({ webPreferences: {
+        session, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true,
+      } });
+    } catch (error) {
+      if (strictCleanup) cleanupFailure = true;
+      throw error;
+    }
+    const target = { id: targetId, view, sessionId: undefined, onMessage: undefined,
+      createAttempted: false, removed: false };
+    ownedTargets.add(target);
     try {
       protectContents(view.webContents);
+      if (strictCleanup) view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
       for (const name of ['will-navigate', 'will-redirect']) {
         view.webContents.on(name, (event, urlValue, _inPlace, isMainFrame) => {
           if ((event.isMainFrame ?? isMainFrame) !== false && !pageKind(event.url || urlValue)) event.preventDefault();
@@ -110,6 +141,7 @@ function createEditorTransport({ session, protectContents, onCreate, onDestroy, 
         if (!target.sessionId || childSessionId) return;
         reply({ method, params, sessionId: target.sessionId });
       };
+      target.createAttempted = true;
       onCreate(view);
       view.webContents.debugger.attach('1.3');
       view.webContents.debugger.on('message', target.onMessage);
@@ -121,13 +153,16 @@ function createEditorTransport({ session, protectContents, onCreate, onDestroy, 
     } catch (error) {
       if (targets.has(target.id)) drop(target);
       else {
-        try { onDestroy(view); } catch {}
-        if (!view.webContents.isDestroyed()) view.webContents.close({ waitForBeforeUnload: false });
+        try { if (target.createAttempted && !target.removed) { onDestroy(view); target.removed = true; } }
+        catch { if (strictCleanup) cleanupFailure = true; }
+        try { if (!view.webContents.isDestroyed()) view.webContents.close({ waitForBeforeUnload: false }); }
+        catch (closeError) { if (strictCleanup) cleanupFailure = true; throw closeError; }
       }
       throw error;
     }
   }
   function handoff(targetId) {
+    if (strictCleanup) throw new Error('Automatic task pages cannot be handed off');
     assertSelected();
     const candidates = [...targets.values()].filter(target => pageKind(target.view.webContents.getURL()) === 'editor');
     const target = targetId ? targets.get(targetId) : candidates.length === 1 ? candidates[0] : undefined;
@@ -135,6 +170,57 @@ function createEditorTransport({ session, protectContents, onCreate, onDestroy, 
     drop(target, true);
     close();
     return { targetId: target.id, view: target.view };
+  }
+  async function closeAndConfirm() {
+    if (!strictCleanup) return { confirmed: false };
+    if (confirmation) return confirmation;
+    closed = true;
+    selected = false;
+    confirmation = (async () => {
+      const deadline = Date.now() + 10000;
+      const destroyOne = target => new Promise(resolve => {
+        const contents = target.view.webContents;
+        let timer;
+        const finish = () => {
+          clearTimeout(timer);
+          contents.removeListener('destroyed', finish);
+          resolve();
+        };
+        try {
+          if (target.createAttempted && !target.removed) {
+            try { onDestroy(target.view); target.removed = true; } catch { cleanupFailure = true; }
+          }
+          if (contents.isDestroyed()) { resolve(); return; }
+          contents.once('destroyed', finish);
+          timer = setTimeout(() => { cleanupFailure = true; finish(); }, Math.max(1, deadline - Date.now()));
+          try {
+            if (contents.debugger.isAttached()) contents.debugger.detach();
+            if (contents.debugger.isAttached()) cleanupFailure = true;
+          } catch { cleanupFailure = true; }
+          try { contents.close({ waitForBeforeUnload: false }); } catch { cleanupFailure = true; }
+          if (contents.isDestroyed()) finish();
+        } catch { cleanupFailure = true; finish(); }
+      });
+      await Promise.all([...ownedTargets].map(destroyOne));
+      if (creating.size || commands.size) {
+        let timer;
+        const settled = await Promise.race([
+          Promise.allSettled([...creating, ...commands]).then(() => true),
+          new Promise(resolve => { timer = setTimeout(() => resolve(false), Math.max(1, deadline - Date.now())); }),
+        ]);
+        clearTimeout(timer);
+        if (!settled) cleanupFailure = true;
+      }
+      await Promise.all([...ownedTargets].map(destroyOne));
+      targets.clear();
+      sessions.clear();
+      space = undefined;
+      let allDestroyed = false;
+      try { allDestroyed = [...ownedTargets].every(target => target.view.webContents.isDestroyed()); }
+      catch { cleanupFailure = true; }
+      return { confirmed: !cleanupFailure && creating.size === 0 && commands.size === 0 && allDestroyed };
+    })().catch(() => ({ confirmed: false }));
+    return confirmation;
   }
   async function command(message) {
     assertSelected();
@@ -214,17 +300,22 @@ function createEditorTransport({ session, protectContents, onCreate, onDestroy, 
     async closeTaskSpace() { close(); return {}; },
     async completeTaskSpace() { assertSelected(); return {}; },
     sendCDPMessage(payload) {
+      if (strictCleanup && closed) throw new Error('Preparation space is closed');
       let message;
       try { message = JSON.parse(payload); } catch { throw new Error('Invalid CDP request'); }
       if (!Number.isSafeInteger(message.id) || typeof message.method !== 'string') throw new Error('Invalid CDP request');
-      Promise.resolve().then(() => command(message)).then(
+      const pending = Promise.resolve().then(() => command(message)).then(
         result => reply({ id: message.id, result, ...(message.sessionId ? { sessionId: message.sessionId } : {}) }),
         error => reply({ id: message.id, error: { code: -32000, message: String(error?.message || error) },
           ...(message.sessionId ? { sessionId: message.sessionId } : {}) }),
       );
+      if (strictCleanup) {
+        commands.add(pending);
+        pending.then(() => commands.delete(pending), () => { cleanupFailure = true; commands.delete(pending); });
+      }
     },
   };
-  return { ego, close, handoff };
+  return { ego, close, handoff, closeAndConfirm };
 }
 
 module.exports = { createEditorTransport };

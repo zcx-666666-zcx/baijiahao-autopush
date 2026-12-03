@@ -1,19 +1,27 @@
 """Disabled-by-default job API for authenticated desktop installations."""
 
+import hashlib
 import hmac
 import os
+import secrets
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import FileResponse
-from sqlalchemy import or_, select, update
+from pydantic import BaseModel, Field, StrictBool
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.models import (Account, AccountDeviceLink, AccountIdentity, ActiveIdentityLock,
-                            Article, Asset, DesktopInstallation, Device, Job, JobDevice,
+                            Article, Asset, DesktopInstallation, DesktopJobClosure, Device, Job, JobDevice,
                             PublicationIdentityClaim, UnknownRecovery, User, now)
+
+
+class ClosedReceipt(BaseModel):
+    challenge: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+    browser_closed: StrictBool
 
 
 def create_router(api):
@@ -105,8 +113,11 @@ def create_router(api):
             if locked.rowcount != 1 or changed.rowcount != 1:
                 db.rollback()
                 return {"job": None}
+            challenge = secrets.token_urlsafe(32)
             db.add(JobDevice(job_id=job.id, device_id=device.id, identity_kind=link.identity_kind,
                              identity_value=link.identity_value, identity_name=link.identity_name))
+            db.add(DesktopJobClosure(job_id=job.id, user_id=user.id, device_id=device.id,
+                                     challenge_hash=hashlib.sha256(challenge.encode()).hexdigest()))
             db.add(PublicationIdentityClaim(job_id=job.id, identity_kind=link.identity_kind,
                    identity_value=link.identity_value, article_id=job.article_id, content_hash=digest))
             db.add(ActiveIdentityLock(job_id=job.id, identity_kind=link.identity_kind,
@@ -117,7 +128,7 @@ def create_router(api):
                 db.rollback()
                 return {"job": None}
             db.refresh(job)
-            return {"job": api.local_job_data(job, link)}
+            return {"job": api.local_job_data(job, link), "close_challenge": challenge}
         return {"job": None}
 
     @router.get("/{job_id}/assets/{asset_id}")
@@ -166,9 +177,54 @@ def create_router(api):
         if changed.rowcount != 1:
             db.rollback()
             raise HTTPException(409, "任务状态已变化")
-        # Locks and claims are intentionally retained until a separate, verified
-        # recovery flow exists; a timeout or lost acknowledgement cannot retry.
+        # Outcome alone never releases the account or publication identity lock.
         db.commit()
         return {"ok": True, "state": data.state}
+
+    @router.post("/{job_id}/closed")
+    def closed(job_id: str, data: ClosedReceipt, authorization: str | None = Header(default=None),
+               x_device_token: str | None = Header(default=None), user: User = Depends(api.current_user),
+               db: Session = Depends(api.db_session)):
+        device, _ = authorize(db, user, authorization, x_device_token)
+        if data.browser_closed is not True:
+            raise HTTPException(409, "浏览器尚未确认关闭")
+        row = db.execute(select(Job, JobDevice, DesktopJobClosure).join(JobDevice, JobDevice.job_id == Job.id)
+                         .join(DesktopJobClosure, DesktopJobClosure.job_id == Job.id)
+                         .where(Job.id == job_id, Job.user_id == user.id, JobDevice.device_id == device.id,
+                                DesktopJobClosure.user_id == user.id, DesktopJobClosure.device_id == device.id)
+                         .with_for_update()).first()
+        if not row:
+            raise HTTPException(404, "任务不存在或不属于本机")
+        job, owner, receipt = row
+        digest = hashlib.sha256(data.challenge.encode()).hexdigest()
+        if not hmac.compare_digest(receipt.challenge_hash, digest):
+            raise HTTPException(403, "浏览器关闭回执无效")
+        if job.status not in {"confirmed", "failed", "needs_login"}:
+            raise HTTPException(409, "任务结果不确定，账号锁保持")
+        if receipt.released_at is not None:
+            if receipt.outcome != job.status:
+                raise HTTPException(409, "关闭回执与任务结果不一致")
+            return {"ok": True, "released": True}
+        job, owner, account = held_job(db, user, device, job_id)
+        # A successful release leaves the immutable publication claim intact.
+        # Authentication and a challenge bind this client attestation; they do
+        # not independently prove that the remote browser was actually closed.
+        timestamp = now()
+        changed_receipt = db.execute(update(DesktopJobClosure).where(
+            DesktopJobClosure.job_id == job.id, DesktopJobClosure.user_id == user.id,
+            DesktopJobClosure.device_id == device.id, DesktopJobClosure.challenge_hash == digest,
+            DesktopJobClosure.released_at.is_(None)).values(released_at=timestamp, outcome=job.status))
+        changed_job = db.execute(update(Job).where(Job.id == job.id, Job.user_id == user.id,
+                                 Job.status == job.status).values(updated_at=timestamp))
+        changed_account = db.execute(update(Account).where(Account.id == account.id, Account.user_id == user.id,
+                                     Account.active_job_id == job.id).values(active_job_id=None))
+        removed_lock = db.execute(delete(ActiveIdentityLock).where(
+            ActiveIdentityLock.identity_kind == owner.identity_kind,
+            ActiveIdentityLock.identity_value == owner.identity_value, ActiveIdentityLock.job_id == job.id))
+        if any(result.rowcount != 1 for result in (changed_receipt, changed_job, changed_account, removed_lock)):
+            db.rollback()
+            raise HTTPException(409, "任务或账号状态已变化，请人工核查")
+        db.commit()
+        return {"ok": True, "released": True}
 
     return router

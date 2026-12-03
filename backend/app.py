@@ -18,7 +18,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from backend.models import Account, AccountDevice, AccountDeviceLink, AccountIdentity, ActiveIdentityLock, Article, Asset, AuthSession, Base, DATA_DIR, DesktopIdentityCandidate, DesktopInstallation, Device, GenerationPlan, GenerationRun, Job, JobDevice, PublicationIdentityClaim, SchemaMigration, SessionLocal, UnknownRecovery, User, engine, now
+from backend.models import Account, AccountDevice, AccountDeviceLink, AccountIdentity, ActiveIdentityLock, Article, Asset, AuthSession, Base, DATA_DIR, DesktopIdentityCandidate, DesktopInstallation, DesktopJobClosure, Device, GenerationPlan, GenerationRun, Job, JobDevice, PublicationIdentityClaim, SchemaMigration, SessionLocal, UnknownRecovery, User, engine, now
 from backend.migrations.multi_device import VERSION as MULTI_DEVICE_MIGRATION_VERSION
 
 
@@ -1015,10 +1015,7 @@ def mark_job_unknown(job_id: str, user: User = Depends(current_user), db: Sessio
 @app.post("/api/jobs/{job_id}/release-unknown")
 def release_unknown(job_id: str, data: UnknownRecoveryInput, user: User = Depends(current_user), db: Session = Depends(db_session)):
     job = owned(db, Job, job_id, user)
-    desktop_owned = db.scalar(select(JobDevice.job_id).join(
-        DesktopInstallation, DesktopInstallation.device_id == JobDevice.device_id
-    ).where(JobDevice.job_id == job.id).limit(1))
-    if desktop_owned:
+    if db.get(DesktopJobClosure, job.id):
         raise HTTPException(409, "本机任务结果未知，账号锁保持；请等待安全恢复功能")
     if not data.browser_closed or not data.reviewed or data.result not in {"published", "not_found", "unconfirmed"} or not data.note.strip():
         raise HTTPException(400, "请确认本机浏览器已关闭并填写核查结果")
@@ -1148,7 +1145,9 @@ def device_job(db, job_id, device):
 
 @app.get("/api/device/jobs/active")
 def device_active_jobs(device: Device = Depends(current_device), db: Session = Depends(db_session)):
-    jobs = db.scalars(select(Job).join(JobDevice, JobDevice.job_id == Job.id).where(
+    jobs = db.scalars(select(Job).join(JobDevice, JobDevice.job_id == Job.id)
+        .outerjoin(DesktopJobClosure, DesktopJobClosure.job_id == Job.id).where(
+        DesktopJobClosure.job_id.is_(None),
         Job.user_id == device.user_id, JobDevice.device_id == device.id,
         Job.status.in_(["preparing", "submitting", "unknown"]))).all()
     return [{"id": job.id, "account_id": job.account_id, "status": job.status} for job in jobs]
@@ -1157,6 +1156,8 @@ def device_active_jobs(device: Device = Depends(current_device), db: Session = D
 @app.post("/api/device/jobs/{job_id}/recover")
 def device_recover_job(job_id: str, device: Device = Depends(current_device), db: Session = Depends(db_session)):
     job = device_job(db, job_id, device)
+    if db.get(DesktopJobClosure, job.id):
+        raise HTTPException(409, "请使用新版任务接口")
     claimed = db.get(JobDevice, job.id)
     if not claimed or job.status not in {"preparing", "submitting", "unknown"}:
         raise HTTPException(409, "任务不处于可查看状态")
@@ -1166,6 +1167,8 @@ def device_recover_job(job_id: str, device: Device = Depends(current_device), db
 @app.get("/api/device/jobs/{job_id}/assets/{asset_id}")
 def device_job_asset(job_id: str, asset_id: str, device: Device = Depends(current_device), db: Session = Depends(db_session)):
     job = device_job(db, job_id, device)
+    if db.get(DesktopJobClosure, job.id):
+        raise HTTPException(409, "请使用新版任务接口")
     if job.status != "preparing":
         raise HTTPException(409, "任务不处于准备阶段")
     item = next((a for a in job.snapshot.get("assets", []) if a.get("id") == asset_id), None)
@@ -1224,6 +1227,8 @@ def device_job_state(job_id: str, data: StateInput, device: Device = Depends(cur
         db.rollback()
         raise HTTPException(401, "设备认证失败或已撤销")
     job = device_job(db, job_id, device)
+    if db.get(DesktopJobClosure, job.id):
+        raise HTTPException(409, "请使用新版任务接口")
     binding = db.scalar(select(AccountDevice).where(AccountDevice.account_id == job.account_id,
                                                     AccountDevice.device_id == device.id))
     account = db.scalar(select(Account).where(Account.id == job.account_id, Account.user_id == device.user_id))

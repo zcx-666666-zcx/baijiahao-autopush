@@ -88,6 +88,7 @@ function createBrowserCore({ window, bounds, onNavigationStateChange = () => {} 
   let rect = bounds;
   let active = null;
   let busy = false;
+  let automationBlocked = false;
   let preparationShield = null;
   let preparationEditor = null;
   const popups = new Set();
@@ -136,6 +137,7 @@ function createBrowserCore({ window, bounds, onNavigationStateChange = () => {} 
   }
 
   function assertIdle() {
+    if (automationBlocked) throw new Error('自动任务的浏览器关闭状态未确认，请重新启动应用后检查。');
     if (busy) throw new Error('账号正在处理中，请稍后再试。');
   }
 
@@ -287,7 +289,7 @@ function createBrowserCore({ window, bounds, onNavigationStateChange = () => {} 
     return readIdentityInternal(account, true);
   }
 
-  async function withAccountSpace(account, callback, options = {}) {
+  async function withAccountSpaceInternal(account, callback, options = {}, automatic = false) {
     assertIdle();
     const partition = accountPartition(account);
     if (!active || active.partition !== partition || active.view.webContents.isDestroyed()) {
@@ -299,7 +301,6 @@ function createBrowserCore({ window, bounds, onNavigationStateChange = () => {} 
     sdkBusy = true;
     const current = active;
     const wasVisible = current.visible;
-    closePopups();
     const previousEgo = globalThis.ego;
     let sdk;
     let task;
@@ -307,9 +308,11 @@ function createBrowserCore({ window, bounds, onNavigationStateChange = () => {} 
     let result;
     let failure;
     let retained;
+    let cleanupConfirmed = !automatic;
     try {
+      closePopups();
       current.view.setVisible(false);
-      if (wasVisible) {
+      if (wasVisible && !automatic) {
         preparationShield = new WebContentsView({ webPreferences: {
           sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true,
         } });
@@ -327,10 +330,11 @@ function createBrowserCore({ window, bounds, onNavigationStateChange = () => {} 
         session: accountSession(account),
         protectContents,
         allowedFiles: options.allowedFiles,
+        strictCleanup: automatic,
         onCreate(view) {
           if (window.isDestroyed()) throw new Error('应用窗口已关闭。');
           if (!preparationEditor) preparationEditor = view;
-          view.setVisible(wasVisible && view === preparationEditor);
+          view.setVisible(!automatic && wasVisible && view === preparationEditor);
           window.contentView.addChildView(view);
           view.setBounds(rect);
           if (preparationShield && !preparationShield.webContents.isDestroyed()) {
@@ -355,19 +359,29 @@ function createBrowserCore({ window, bounds, onNavigationStateChange = () => {} 
     } catch (error) {
       failure = error;
     } finally {
-      if (task) {
+      if (task && !automatic) {
         try { await task.finish({ keep: ['p1'] }); }
         catch (error) { failure ||= error; }
       }
       if (transport) {
-        try { retained = transport.handoff(); }
-        catch (error) { if (!failure) failure = error; }
-        try { transport.close(); }
-        catch (error) { if (!failure) failure = error; }
+        if (automatic) {
+          try { cleanupConfirmed = (await transport.closeAndConfirm()).confirmed === true; }
+          catch { cleanupConfirmed = false; }
+        } else {
+          try { retained = transport.handoff(); }
+          catch (error) { if (!failure) failure = error; }
+          try { transport.close(); }
+          catch (error) { if (!failure) failure = error; }
+        }
+      } else if (automatic) {
+        cleanupConfirmed = true;
       }
       try {
         if (sdk && transport) sdk.disposeBrowserRuntime(transport.ego);
-      } catch (error) { if (!failure) failure = error; }
+      } catch (error) {
+        if (!failure) failure = error;
+        if (automatic) cleanupConfirmed = false;
+      }
       if (previousEgo === undefined) delete globalThis.ego;
       else globalThis.ego = previousEgo;
       const shield = preparationShield;
@@ -388,7 +402,7 @@ function createBrowserCore({ window, bounds, onNavigationStateChange = () => {} 
           monitorNavigation(current.view.webContents);
           current.view.setBounds(rect);
           current.view.setVisible(wasVisible);
-        } else if (active === current && !current.view.webContents.isDestroyed()) {
+        } else if ((!automatic || cleanupConfirmed) && active === current && !current.view.webContents.isDestroyed()) {
           current.view.setVisible(wasVisible);
         }
       } catch (error) {
@@ -398,17 +412,33 @@ function createBrowserCore({ window, bounds, onNavigationStateChange = () => {} 
           try { if (!retained.view.webContents.isDestroyed()) retained.view.webContents.close({ waitForBeforeUnload: false }); } catch {}
         }
       } finally {
-        sdkBusy = false;
+        if (automatic && !cleanupConfirmed) automationBlocked = true;
+        else sdkBusy = false;
         busy = false;
         notifyNavigation();
       }
     }
+    if (automatic && (failure || !cleanupConfirmed)) {
+      const error = new Error(cleanupConfirmed ? '自动任务未完成。' : '自动任务结束后浏览器关闭状态未确认。');
+      error.code = cleanupConfirmed ? 'AUTOMATION_EXECUTION_FAILED' : 'AUTOMATION_CLEANUP_UNCONFIRMED';
+      error.cleanupConfirmed = cleanupConfirmed;
+      throw error;
+    }
     if (failure) throw failure;
-    return result;
+    return automatic ? { result, cleanupConfirmed: true } : result;
+  }
+
+  async function withAccountSpace(account, callback, options = {}) {
+    return withAccountSpaceInternal(account, callback, options, false);
+  }
+
+  async function withAutomaticAccountSpace(account, callback, options = {}) {
+    return withAccountSpaceInternal(account, callback, options, true);
   }
 
   return { openAccount, hideAccount, showAccount, closeAccount, setBounds, getActiveAccount,
-    goBack, goForward, reload, getNavigationState, readIdentity, readIdentityWithFullId, withAccountSpace };
+    goBack, goForward, reload, getNavigationState, readIdentity, readIdentityWithFullId,
+    withAccountSpace, withAutomaticAccountSpace };
 }
 
 module.exports = { createBrowserCore, accountSession, protectContents };

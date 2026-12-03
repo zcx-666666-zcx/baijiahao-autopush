@@ -136,6 +136,17 @@ class JobDevice(Base):
     identity_name: Mapped[str] = mapped_column(String(255), default="")
 
 
+class DesktopJobClosure(Base):
+    __tablename__ = "desktop_job_closures"
+
+    job_id: Mapped[str] = mapped_column(ForeignKey("jobs.id"), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    device_id: Mapped[str] = mapped_column(ForeignKey("devices.id"), index=True)
+    challenge_hash: Mapped[str] = mapped_column(String(64))
+    outcome: Mapped[str] = mapped_column(String(32), default="")
+    released_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
 class PublicationIdentityClaim(Base):
     __tablename__ = "publication_identity_claims"
     job_id: Mapped[str] = mapped_column(ForeignKey("jobs.id"), primary_key=True)
