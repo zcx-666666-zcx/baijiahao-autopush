@@ -4,7 +4,7 @@ import SwiftUI
 
 @MainActor
 final class AgentModel: ObservableObject {
-    @Published var serverURL = UserDefaults.standard.string(forKey: "serverURL") ?? ""
+    @Published var serverURL = ""
     @Published var deviceToken = ""
     @Published var status = "尚未启动"
     @Published var details = "等待连接"
@@ -16,6 +16,28 @@ final class AgentModel: ObservableObject {
     private var process: Process?
     private var outputPipe: Pipe?
     private var buffer = ""
+
+    private struct SavedAddress: Decodable { let url: String }
+
+    init() {
+        let directory = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent(".baijiahao-autopush", isDirectory: true)
+        let file = directory.appendingPathComponent("device.json")
+        let manager = FileManager.default
+        guard let directoryInfo = try? manager.attributesOfItem(atPath: directory.path),
+              directoryInfo[.type] as? FileAttributeType == .typeDirectory,
+              let directoryMode = directoryInfo[.posixPermissions] as? NSNumber, directoryMode.intValue & 0o077 == 0,
+              let fileInfo = try? manager.attributesOfItem(atPath: file.path),
+              fileInfo[.type] as? FileAttributeType == .typeRegular,
+              let fileMode = fileInfo[.posixPermissions] as? NSNumber, fileMode.intValue & 0o077 == 0,
+              let fileSize = fileInfo[.size] as? NSNumber, fileSize.intValue <= 8192,
+              let data = try? Data(contentsOf: file),
+              let saved = try? JSONDecoder().decode(SavedAddress.self, from: data),
+              let url = URL(string: saved.url), let host = url.host, !host.isEmpty,
+              url.scheme == "https" || (url.scheme == "http" && ["localhost", "127.0.0.1", "::1"].contains(host)),
+              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else { return }
+        serverURL = saved.url
+        details = "已读取本机设备配置，可以启动执行器。"
+    }
 
     private var agentURL: URL {
         if let root = ProcessInfo.processInfo.environment["BAIJIAHAO_PROJECT_ROOT"], !root.isEmpty {
