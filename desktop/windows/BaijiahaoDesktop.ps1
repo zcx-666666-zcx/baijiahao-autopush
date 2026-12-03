@@ -2,6 +2,12 @@
 Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
+try { . (Join-Path $PSScriptRoot 'Get-WebView2.ps1') }
+catch {
+    [void][System.Windows.Forms.MessageBox]::Show('无法加载工作台组件。请检查网络连接与 WebView2 Runtime，然后重新启动。', '工作台不可用', 'OK', 'Error')
+    exit 1
+}
+
 $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = New-Object System.Security.Principal.WindowsPrincipal($identity)
 if ($principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -16,6 +22,10 @@ $script:outputTask = $null
 $script:errorTask = $null
 $script:mode = ''
 $script:node = $null
+$script:pairRequest = $false
+$script:workspaceUri = $null
+$script:configuredWorkspaceUri = $null
+$script:pendingConfiguredUri = $null
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 
 # Windows apps started from Explorer may have an old PATH after ego-lite installation.
@@ -25,8 +35,8 @@ $env:Path = [Environment]::ExpandEnvironmentVariables(($paths -join ';'))
 $form = New-Object System.Windows.Forms.Form
 $form.Text = '百家号内容工作台 - 本机客户端'
 $form.StartPosition = 'CenterScreen'
-$form.Size = New-Object System.Drawing.Size(720, 680)
-$form.MinimumSize = New-Object System.Drawing.Size(620, 590)
+$form.Size = New-Object System.Drawing.Size(1280, 820)
+$form.MinimumSize = New-Object System.Drawing.Size(800, 620)
 $form.BackColor = [System.Drawing.Color]::FromArgb(248, 250, 249)
 $form.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 10)
 
@@ -44,7 +54,23 @@ $root.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Fo
 $root.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 48))) | Out-Null
 $root.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 48))) | Out-Null
 $root.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 100))) | Out-Null
-$form.Controls.Add($root)
+$tabs = New-Object System.Windows.Forms.TabControl
+$tabs.Dock = 'Fill'
+$workspaceTab = New-Object System.Windows.Forms.TabPage
+$workspaceTab.Text = '内容工作台'
+$settingsTab = New-Object System.Windows.Forms.TabPage
+$settingsTab.Text = '本机设备'
+$tabs.TabPages.Add($workspaceTab)
+$tabs.TabPages.Add($settingsTab)
+$form.Controls.Add($tabs)
+$settingsTab.Controls.Add($root)
+
+$browser = New-Object Microsoft.Web.WebView2.WinForms.WebView2
+$browser.Dock = 'Fill'
+$creation = New-Object Microsoft.Web.WebView2.WinForms.CoreWebView2CreationProperties
+$creation.UserDataFolder = Join-Path $env:LOCALAPPDATA 'BaijiahaoWorkspace\browser'
+$browser.CreationProperties = $creation
+$workspaceTab.Controls.Add($browser)
 
 $heading = New-Object System.Windows.Forms.Label
 $heading.Text = '百家号内容工作台'
@@ -91,7 +117,7 @@ $toggle.Text = '启动'
 $toggle.AutoSize = $true
 $actions.Controls.Add($toggle)
 $open = New-Object System.Windows.Forms.Button
-$open.Text = '打开工作台'
+$open.Text = '连接工作台'
 $open.AutoSize = $true
 $actions.Controls.Add($open)
 
@@ -119,12 +145,15 @@ function Refresh-Dependencies {
 
 function Set-Controls {
     $running = $null -ne $script:process
+    $matched = $script:workspaceUri -and $script:configuredWorkspaceUri -and
+        [string]::Equals($script:workspaceUri.AbsoluteUri, $script:configuredWorkspaceUri.AbsoluteUri, [StringComparison]::Ordinal)
     $save.Enabled = -not $running
-    $identify.Enabled = -not $running
+    $identify.Enabled = -not $running -and $matched
     $urlInput.Enabled = -not $running
     $tokenInput.Enabled = -not $running
+    $open.Enabled = -not $running
     $toggle.Text = if ($running -and $script:mode -eq 'run') { '停止' } else { '启动' }
-    $toggle.Enabled = (-not $running) -or $script:mode -eq 'run'
+    $toggle.Enabled = ((-not $running) -and $matched) -or $script:mode -eq 'run'
 }
 
 function Add-Status($event) {
@@ -141,8 +170,42 @@ function Add-Status($event) {
     while ($activity.Items.Count -gt 20) { $activity.Items.RemoveAt($activity.Items.Count - 1) }
 }
 
+function Resolve-WorkspaceUri([string]$value) {
+    $uri = $null
+    $value = $value.Trim()
+    if ($value -match '%(?:2f|2e|5c)' -or $value.Contains('\') -or
+        -not [Uri]::TryCreate($value, [UriKind]::Absolute, [ref]$uri) -or
+        -not ($uri.Scheme -eq 'https' -or ($uri.Scheme -eq 'http' -and $uri.IsLoopback)) -or
+        $uri.UserInfo -or $uri.Query -or $uri.Fragment) { return $null }
+    $builder = [UriBuilder]::new($uri)
+    $builder.Path = $uri.AbsolutePath.TrimEnd('/') + '/'
+    return $builder.Uri
+}
+
+function Same-WorkspaceOrigin([string]$value) {
+    $uri = $null
+    if (-not $script:workspaceUri -or $value -match '%(?:2f|2e|5c)' -or $value.Contains('\') -or
+        -not [Uri]::TryCreate($value, [UriKind]::Absolute, [ref]$uri)) { return $false }
+    return $uri.Scheme -eq $script:workspaceUri.Scheme -and $uri.DnsSafeHost -eq $script:workspaceUri.DnsSafeHost -and
+        $uri.Port -eq $script:workspaceUri.Port -and $uri.AbsolutePath.StartsWith($script:workspaceUri.AbsolutePath, [StringComparison]::Ordinal)
+}
+
+function Complete-BridgePair([bool]$ok) {
+    if (-not $script:pairRequest) { return }
+    $script:pairRequest = $false
+    if (-not $browser.CoreWebView2 -or -not (Same-WorkspaceOrigin $browser.Source.AbsoluteUri)) { return }
+    $message = if ($ok) { '设备已连接。' } else { '设备连接失败，请检查服务与设备状态。' }
+    $json = @{ ok = $ok; message = $message } | ConvertTo-Json -Compress
+    [void]$browser.CoreWebView2.ExecuteScriptAsync("window.dispatchEvent(new CustomEvent('localAgentPairResult',{detail:$json}))")
+}
+
 function Start-Agent([string]$mode, [string]$inputJson = '') {
     if ($script:process) { return }
+    if ($mode -in @('identify', 'run') -and (-not $script:workspaceUri -or -not $script:configuredWorkspaceUri -or
+        -not [string]::Equals($script:workspaceUri.AbsoluteUri, $script:configuredWorkspaceUri.AbsoluteUri, [StringComparison]::Ordinal))) {
+        $status.Text = '当前工作台与本机设备配置不一致，请先在当前工作台重新配对设备。'
+        return
+    }
     Refresh-Dependencies
     if (-not $script:node -or -not (Test-Path -LiteralPath $script:agent -PathType Leaf)) {
         $status.Text = '请安装 Node.js 20 或更新版本，并确认本机执行器文件完整。'
@@ -195,6 +258,11 @@ $timer.Add_Tick({
             $exitCode = $script:process.ExitCode
             $script:process.Dispose()
             $script:process = $null
+            if ($script:mode -eq 'configure') {
+                if ($exitCode -eq 0 -and $script:pendingConfiguredUri) { $script:configuredWorkspaceUri = $script:pendingConfiguredUri }
+                $script:pendingConfiguredUri = $null
+                Complete-BridgePair ($exitCode -eq 0)
+            }
             if ($exitCode -ne 0) { $status.Text = '执行器已停止，请检查本机依赖和设备连接。' }
             elseif ($script:mode -eq 'run') { $status.Text = '本机执行器已停止。' }
             $script:mode = ''
@@ -210,6 +278,8 @@ $save.Add_Click({
     $url = $urlInput.Text.Trim()
     $token = $tokenInput.Text.Trim()
     if (-not $url -or -not $token) { $status.Text = '请输入服务地址和工作台提供的设备令牌。'; return }
+    $script:pendingConfiguredUri = Resolve-WorkspaceUri $url
+    if (-not $script:pendingConfiguredUri) { $status.Text = '请输入有效的 HTTPS 服务地址或本机回环地址。'; return }
     $payload = @{ url = $url; token = $token } | ConvertTo-Json -Compress
     $tokenInput.Clear()
     Start-Agent 'configure' $payload
@@ -223,11 +293,15 @@ $toggle.Add_Click({
     } elseif (-not $script:process) { Start-Agent 'run' }
 })
 $open.Add_Click({
-    $uri = $null
-    if ([Uri]::TryCreate($urlInput.Text.Trim(), [UriKind]::Absolute, [ref]$uri) -and
-        ($uri.Scheme -eq 'https' -or ($uri.Scheme -eq 'http' -and $uri.IsLoopback)) -and
-        -not $uri.UserInfo) { Start-Process $uri.AbsoluteUri }
-    else { $status.Text = '请输入 HTTPS 服务地址，或本机 HTTP 地址。' }
+    $uri = Resolve-WorkspaceUri $urlInput.Text
+    if (-not $uri) { $status.Text = '请输入 HTTPS 服务地址，或本机 HTTP 地址。'; return }
+    $script:workspaceUri = $uri
+    $browser.Source = $uri
+    Set-Controls
+    if (-not $script:configuredWorkspaceUri -or -not [string]::Equals($uri.AbsoluteUri, $script:configuredWorkspaceUri.AbsoluteUri, [StringComparison]::Ordinal)) {
+        $status.Text = '当前工作台与本机设备配置不一致，请先在当前工作台重新配对设备。'
+    }
+    $tabs.SelectedTab = $workspaceTab
 })
 $form.Add_FormClosing({
     $timer.Stop()
@@ -243,11 +317,52 @@ if (Test-Path -LiteralPath $configPath -PathType Leaf) {
         $ciphertext = [System.IO.File]::ReadAllBytes($configPath)
         $plain = [System.Security.Cryptography.ProtectedData]::Unprotect($ciphertext, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
         $saved = [System.Text.Encoding]::UTF8.GetString($plain) | ConvertFrom-Json
-        if ($saved.url -is [string]) { $urlInput.Text = $saved.url; $status.Text = '已读取设备配置，可以启动执行器。' }
+        if ($saved.url -is [string]) {
+            $script:configuredWorkspaceUri = Resolve-WorkspaceUri $saved.url
+            if ($script:configuredWorkspaceUri) { $urlInput.Text = $script:configuredWorkspaceUri.AbsoluteUri; $status.Text = '已读取设备配置，可以启动执行器。' }
+        }
         [Array]::Clear($plain, 0, $plain.Length)
         $saved = $null
     } catch { $status.Text = '无法读取设备配置，请重新配置。' }
 }
 Refresh-Dependencies
 Set-Controls
+$browser.Add_CoreWebView2InitializationCompleted({
+    param($sender, $args)
+    if (-not $args.IsSuccess) { $status.Text = '工作台组件启动失败。'; $tabs.SelectedTab = $settingsTab; return }
+    $browser.CoreWebView2.Settings.AreDevToolsEnabled = $false
+    $browser.CoreWebView2.Settings.AreDefaultContextMenusEnabled = $false
+    $browser.CoreWebView2.Add_NavigationStarting({
+        param($sender, $args)
+        if (-not (Same-WorkspaceOrigin $args.Uri)) { $args.Cancel = $true }
+    })
+    $browser.CoreWebView2.Add_NewWindowRequested({ param($sender, $args) $args.Handled = $true })
+    $browser.CoreWebView2.Add_DownloadStarting({ param($sender, $args) $args.Cancel = $true })
+    $browser.CoreWebView2.Add_PermissionRequested({
+        param($sender, $args)
+        $args.State = [Microsoft.Web.WebView2.Core.CoreWebView2PermissionState]::Deny
+    })
+    $browser.CoreWebView2.Add_WebMessageReceived({
+        param($sender, $args)
+        if (-not (Same-WorkspaceOrigin $args.Source) -or -not (Same-WorkspaceOrigin $browser.Source.AbsoluteUri)) { return }
+        try { $data = $args.WebMessageAsJson | ConvertFrom-Json -ErrorAction Stop } catch { return }
+        if ($data.type -ne 'device_pair' -or $data.token -isnot [string] -or $data.token -notmatch '^[A-Za-z0-9_-]{32,256}$') { return }
+        if ($script:process) {
+            $script:pairRequest = $true
+            Complete-BridgePair $false
+            return
+        }
+        $script:pairRequest = $true
+        $script:pendingConfiguredUri = $script:workspaceUri
+        $payload = @{ url = $script:workspaceUri.AbsoluteUri.TrimEnd('/'); token = $data.token } | ConvertTo-Json -Compress
+        Start-Agent 'configure' $payload
+        $payload = $null
+        if (-not $script:process) { Complete-BridgePair $false }
+    })
+})
+$form.Add_Shown({
+    $uri = Resolve-WorkspaceUri $urlInput.Text
+    if ($uri) { $script:workspaceUri = $uri; $browser.Source = $uri; Set-Controls }
+    else { $tabs.SelectedTab = $settingsTab; $status.Text = '请先填写服务地址并连接工作台。' }
+})
 [void]$form.ShowDialog()

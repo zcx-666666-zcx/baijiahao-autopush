@@ -8,11 +8,12 @@ export type Job = { id: string; article_id: string; account_id: string; status: 
 export type Session = { access_token: string; token_type: string; user: User }
 
 export class APIError extends Error { status: number; constructor(status: number, message: string) { super(message); this.status = status } }
+const appBase = new URL(import.meta.env.BASE_URL, window.location.href)
 export async function request<T>(path: string, token = '', init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers)
   if (token) headers.set('Authorization', `Bearer ${token}`)
   if (init.body && !(init.body instanceof FormData)) headers.set('Content-Type', 'application/json')
-  const response = await fetch(`/api${path}`, { ...init, headers })
+  const response = await fetch(new URL(`api${path}`, appBase), { ...init, headers })
   if (!response.ok) {
     const data = await response.json().catch(() => null)
     const detail = data?.detail
