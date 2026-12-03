@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { withDesktopJobCredentials } from './desktop-client.mjs';
 import { withJournal } from './desktop-journal.mjs';
+import { removeTemporaryAssets } from './temporary-job-assets.mjs';
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const REQUEST = /^[A-Za-z0-9_-]{43}$/;
@@ -25,8 +26,8 @@ function validate(record, userId) {
 }
 
 async function use(input, callback) {
-  return withDesktopJobCredentials(input, ({ journalId, key, post }) =>
-    withJournal(journalId, key, async journal => callback({ journal, post, userId: input.userId })));
+  return withDesktopJobCredentials(input, ({ journalId, key, post, downloadAssets }) =>
+    withJournal(journalId, key, async journal => callback({ journal, post, downloadAssets, userId: input.userId })));
 }
 
 function summary(record) {
@@ -34,7 +35,7 @@ function summary(record) {
     recoveryOnly: true, executionAllowed: false, closureAllowed: false };
 }
 
-async function claimExisting({ journal, post, userId }, record) {
+async function claimExisting({ journal, post, userId }, record, includeFresh = false) {
   const result = await post('/api/desktop/jobs/claim', {
     request_id: record.requestId, close_challenge: record.closeChallenge,
   });
@@ -42,6 +43,7 @@ async function claimExisting({ journal, post, userId }, record) {
     record.phase = 'pending';
   } else if (result?.job === null && typeof result.recovery_only === 'boolean') {
     record.phase = 'empty';
+    record.abandonPending = false;
   } else {
     const job = result?.job;
     if (!job || job.user_id !== userId || !ID.test(job.id || '') || !ID.test(job.account_id || '') ||
@@ -54,34 +56,95 @@ async function claimExisting({ journal, post, userId }, record) {
     record.phase = ['confirmed', 'unknown', 'failed', 'needs_login'].includes(job.status) ? 'terminal' : 'assigned';
   }
   await journal.write(record);
-  return summary(record);
+  const freshJob = includeFresh && result?.recovery_only === false && record.phase === 'assigned' &&
+    record.serverState === 'preparing' ? result.job : null;
+  return includeFresh ? { ...summary(record), freshJob } : summary(record);
+}
+
+async function claimNew(scope, includeFresh = false) {
+  const previous = await scope.journal.read();
+  let history = [];
+  if (previous) {
+    validate(previous, scope.userId);
+    history = [...(previous.history || [])];
+    if (previous.phase === 'closed') {
+      if (previous.closePending !== false || previous.eventAcknowledged !== true || !previous.jobId ||
+          !previous.event || previous.event.state !== previous.serverState ||
+          !['failed', 'needs_login'].includes(previous.serverState)) {
+        throw new Error('关闭回执尚未确认，请人工核查');
+      }
+      if (history.length >= HISTORY_LIMIT) throw new Error('本机任务历史记录已满，请人工处理');
+      history.push({ requestId: previous.requestId, jobId: previous.jobId,
+        eventId: previous.event.event_id, state: previous.serverState });
+    } else if (previous.phase !== 'empty' || previous.jobId || previous.event || previous.abandonPending === true) {
+      throw new Error('已有未结束的本机任务记录，请先核查');
+    }
+  }
+  const record = { version: 1, userId: scope.userId, requestId: randomId(), closeChallenge: randomId(),
+    phase: 'claiming', jobId: null, history };
+  await scope.journal.write(record);
+  return claimExisting(scope, record, includeFresh);
 }
 
 // Explicit main-process invocation only. This module never starts a poller or browser.
 export async function claimOnce(input) {
+  return use(input, scope => claimNew(scope));
+}
+
+// The caller is a trusted main-process coordinator; this scope does not perform
+// browser operations or expose a publication action.
+export async function withPreparationScope(input, callback) {
+  if (typeof callback !== 'function') throw new Error('本机任务接口不可用');
   return use(input, async scope => {
-    const previous = await scope.journal.read();
-    let history = [];
-    if (previous) {
-      validate(previous, scope.userId);
-      history = [...(previous.history || [])];
-      if (previous.phase === 'closed') {
-        if (previous.closePending !== false || previous.eventAcknowledged !== true || !previous.jobId ||
-            !previous.event || previous.event.state !== previous.serverState ||
-            !['failed', 'needs_login'].includes(previous.serverState)) {
-          throw new Error('关闭回执尚未确认，请人工核查');
-        }
-        if (history.length >= HISTORY_LIMIT) throw new Error('本机任务历史记录已满，请人工处理');
-        history.push({ requestId: previous.requestId, jobId: previous.jobId,
-          eventId: previous.event.event_id, state: previous.serverState });
-      } else if (previous.phase !== 'empty' || previous.jobId || previous.event || previous.abandonPending === true) {
-        throw new Error('已有未结束的本机任务记录，请先核查');
-      }
+    let active = true;
+    let claimed = false;
+    let freshJob = null;
+    let downloaded = false;
+    let downloadedAssets;
+    let operationFailure;
+    const pending = new Set();
+    function execute(operation) {
+      if (!active) return Promise.reject(new Error('本机任务操作已结束'));
+      const promise = Promise.resolve().then(operation);
+      pending.add(promise);
+      promise.then(() => pending.delete(promise), error => {
+        operationFailure ||= error;
+        pending.delete(promise);
+      });
+      return promise;
     }
-    const record = { version: 1, userId: scope.userId, requestId: randomId(), closeChallenge: randomId(),
-      phase: 'claiming', jobId: null, history };
-    await scope.journal.write(record);
-    return claimExisting(scope, record);
+    try {
+      const result = await callback(Object.freeze({
+        claim() {
+          if (!active) return Promise.reject(new Error('本机任务操作已结束'));
+          if (claimed) return Promise.reject(new Error('本轮只能领取一次'));
+          claimed = true;
+          return execute(async () => {
+            const response = await claimNew(scope, true);
+            freshJob = response.freshJob;
+            return response;
+          });
+        },
+        downloadAssets(job) {
+          if (!active) return Promise.reject(new Error('本机任务操作已结束'));
+          if (!freshJob || job !== freshJob || downloaded || typeof scope.downloadAssets !== 'function') {
+            return Promise.reject(new Error('任务素材不可用'));
+          }
+          downloaded = true;
+          return execute(async () => {
+            downloadedAssets = await scope.downloadAssets(job);
+            return downloadedAssets;
+          });
+        },
+      }));
+      if (pending.size) throw new Error('本机任务操作尚未结束');
+      if (operationFailure) throw operationFailure;
+      return result;
+    } finally {
+      active = false;
+      await Promise.allSettled([...pending]);
+      if (downloadedAssets) await removeTemporaryAssets(downloadedAssets);
+    }
   });
 }
 
