@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'">
+  <title>选择文章</title>
+  <link rel="stylesheet" href="article-picker.css">
+</head>
+<body>
+  <main>
+    <h1>选择文章</h1>
+    <p>选择已核对的文章，在百家号中准备内容。</p>
+    <label for="article">文章</label>
+    <select id="article" size="8" aria-label="文章"></select>
+    <p class="status" id="status" role="status"></p>
+    <footer><button id="cancel" type="button">取消</button><button id="choose" type="button" disabled>准备文章</button></footer>
+  </main>
+  <script src="article-picker.js"></script>
+</body>
+</html>

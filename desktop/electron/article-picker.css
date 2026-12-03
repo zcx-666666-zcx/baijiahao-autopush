@@ -1,0 +1,14 @@
+:root { font-family: -apple-system, BlinkMacSystemFont, "Microsoft YaHei UI", sans-serif; color: #18312f; background: #fff; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { padding: 26px; }
+h1 { font-size: 19px; margin: 0 0 8px; }
+p { font-size: 13px; color: #60716e; margin: 0 0 20px; }
+label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 8px; }
+select { width: 100%; height: 205px; border: 1px solid #cedad6; border-radius: 4px; font: inherit; font-size: 14px; padding: 5px; }
+option { padding: 8px; }
+.status { min-height: 20px; margin: 9px 0; color: #a33331; }
+footer { display: flex; justify-content: flex-end; gap: 8px; }
+button { border: 1px solid #cbd8d4; border-radius: 4px; background: white; color: #28413d; padding: 8px 16px; font: inherit; cursor: pointer; }
+#choose { background: #25685f; color: white; border-color: #25685f; }
+button:disabled { opacity: .5; cursor: default; }

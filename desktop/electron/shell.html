@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:;">
+  <title>百家号内容工作台</title>
+  <link rel="stylesheet" href="shell.css">
+</head>
+<body>
+  <header>
+    <div class="brand"><span class="brand-icon" aria-hidden="true">百</span><span>内容工作台</span></div>
+    <nav aria-label="切换页面">
+      <button type="button" id="workspace" class="active" aria-pressed="true">工作台</button>
+      <button type="button" id="account" aria-pressed="false">我的百家号</button>
+    </nav>
+    <button type="button" id="identify" hidden>识别账号</button>
+    <button type="button" id="prepare" hidden>准备文章</button>
+    <div class="notice" id="notice" role="status" aria-live="polite">自动发布暂未开放</div>
+  </header>
+  <main id="placeholder" hidden><h1>正在连接工作台</h1><p>请稍候。</p></main>
+  <script src="shell.js"></script>
+</body>
+</html>

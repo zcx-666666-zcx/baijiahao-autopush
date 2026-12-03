@@ -1,0 +1,24 @@
+# 独立客户端构建
+
+本目录构建内嵌 Chromium 和 ego-lite 控制层的新客户端，入口是
+`desktop/electron/`。`desktop/README.md` 记录的是历史客户端及其外部
+浏览器接入方式，不能作为本版本的安装或使用说明。
+
+在本目录运行 `npm ci` 安装构建依赖。开发期间可运行
+`npm run package -- --build-core` 编译内嵌浏览器控制层。
+
+构建应用：
+
+```sh
+npm run package -- --platform darwin --arch x64
+npm run package -- --platform darwin --arch arm64
+npm run package -- --platform win32 --arch x64
+```
+
+默认输出到 `packaging/dist/`；使用 `--out <目录>` 指定新的输出目录。
+脚本不会覆盖已有的同名构建。应用包含 Electron 的 Chromium 和 ego-lite
+控制代码，不需要用户单独安装 Node.js 或 ego-lite。构建过程只收集应用
+运行文件及许可证，不收集本机的登录资料、配置或日志。
+
+产物默认没有开发者签名和公证；在其他电脑安装时可能需要处理系统提示。
+跨平台构建成功并不代表已在目标系统或处理器上进行实际使用验证。

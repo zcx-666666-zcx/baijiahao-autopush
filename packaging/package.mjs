@@ -1,0 +1,98 @@
+import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+import { packager } from '@electron/packager';
+
+const packaging = path.dirname(fileURLToPath(import.meta.url));
+const root = path.dirname(packaging);
+const args = process.argv.slice(2);
+const value = (name, fallback) => {
+  const index = args.indexOf(name);
+  if (index < 0) return fallback;
+  if (!args[index + 1] || args[index + 1].startsWith('--')) throw new Error(`Missing value for ${name}`);
+  return args[index + 1];
+};
+
+async function buildCore(destination) {
+  await mkdir(path.dirname(destination), { recursive: true });
+  await build({
+    entryPoints: [path.join(root, 'embedded-browser/sdk-entry.ts')],
+    outfile: destination,
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    target: 'node22',
+    nodePaths: [path.join(packaging, 'node_modules')],
+    legalComments: 'inline',
+  });
+}
+
+if (args.includes('--build-core')) {
+  await buildCore(path.join(root, 'embedded-browser/dist/ego-helpers.mjs'));
+  console.log('Embedded browser control layer built.');
+} else {
+  const platform = value('--platform', process.platform);
+  const arch = value('--arch', process.arch);
+  if (!['darwin', 'win32'].includes(platform) || !['x64', 'arm64'].includes(arch)) {
+    throw new Error('Supported targets: darwin or win32, x64 or arm64.');
+  }
+  const output = path.resolve(value('--out', path.join(packaging, 'dist')));
+  const stage = await mkdtemp(path.join(os.tmpdir(), 'baijiahao-package-'));
+  try {
+    const files = [
+      'desktop/electron/package.json', 'desktop/electron/main.cjs',
+      'desktop/electron/shell.html', 'desktop/electron/shell.css', 'desktop/electron/shell.js',
+      'desktop/electron/shell-preload.cjs', 'desktop/electron/workspace-preload.cjs',
+      'desktop/electron/article-picker.html', 'desktop/electron/article-picker.css',
+      'desktop/electron/article-picker.js', 'desktop/electron/article-preload.cjs',
+      'desktop/electron/prepare-data.cjs',
+      'embedded-browser/index.cjs', 'embedded-browser/ego-transport.cjs',
+      'embedded-browser/editor-transport.cjs',
+      'embedded-browser/vendor/ego-browser/LICENSE',
+      'local-agent/agent.mjs', 'local-agent/prepare.mjs', 'local-agent/identity.js', 'local-agent/bridge.js',
+      'local-agent/windows-dpapi.ps1', 'local-agent/atomic/prelude.js',
+      'local-agent/atomic/steps.json',
+    ];
+    const manifest = JSON.parse(await readFile(path.join(root, 'local-agent/atomic/steps.json'), 'utf8'));
+    for (const step of manifest.steps) {
+      if (typeof step.file !== 'string' || !/^[a-zA-Z0-9_-]+\.js$/.test(step.file)) {
+        throw new Error('Invalid local agent step filename');
+      }
+      const name = `local-agent/atomic/steps/${step.file}`;
+      if (!files.includes(name)) files.push(name);
+    }
+    for (const name of files) {
+      const destination = path.join(stage, name);
+      await mkdir(path.dirname(destination), { recursive: true });
+      await cp(path.join(root, name), destination, { recursive: true, errorOnExist: true, force: false });
+    }
+    await buildCore(path.join(stage, 'embedded-browser/dist/ego-helpers.mjs'));
+    await mkdir(path.join(stage, 'licenses'), { recursive: true });
+    await cp(path.join(packaging, 'node_modules/acorn/LICENSE'), path.join(stage, 'licenses/acorn.txt'));
+    const app = JSON.parse(await readFile(path.join(root, 'desktop/electron/package.json'), 'utf8'));
+    await writeFile(path.join(stage, 'package.json'), JSON.stringify({
+      name: app.name, version: app.version, description: app.description, author: 'Baijiahao Workspace',
+      main: 'desktop/electron/main.cjs',
+    }, null, 2));
+    await mkdir(output, { recursive: true });
+    const result = await packager({
+      dir: stage,
+      out: output,
+      name: 'Baijiahao Workspace',
+      executableName: 'Baijiahao Workspace',
+      appBundleId: 'cloud.zhanhui.baijiahao',
+      appVersion: app.version,
+      electronVersion: app.devDependencies.electron,
+      platform,
+      arch,
+      asar: false,
+      prune: false,
+      overwrite: false,
+    });
+    console.log(result.join('\n'));
+  } finally {
+    await rm(stage, { recursive: true, force: true });
+  }
+}

@@ -331,6 +331,51 @@ async function configure() {
   event('configured', '设备已连接。');
 }
 
+// These functions run in the trusted application process; never expose a
+// device token or this module directly to an embedded web page.
+export async function configureDevice(input, expectedUserId) {
+  if (typeof expectedUserId !== 'string' || !expectedUserId) throw new Error('无法确认当前登录用户');
+  const config = validatedConfig(input);
+  const info = await callDevice(config, '/api/device/me');
+  if (typeof info.user_id !== 'string' || info.user_id !== expectedUserId) {
+    throw new Error('设备与当前登录用户不匹配，请重新配对');
+  }
+  await saveConfig(config);
+  return info;
+}
+
+export async function getDeviceInfo(expectedUrl) {
+  const config = await loadConfig();
+  if (typeof expectedUrl !== 'string' || config.url !== expectedUrl) {
+    throw new Error('设备连接的服务地址不匹配，请重新配对');
+  }
+  return callDevice(config, '/api/device/me');
+}
+
+export async function reportDeviceIdentity(identity, context) {
+  if (!identity || identity.kind !== 'baijiahao_id_sha256_v1' ||
+      !/^[a-f0-9]{64}$/.test(identity.value || '') ||
+      !/^百家号 ID 尾号 \d{4}$/.test(identity.display_name || '')) {
+    throw new Error('无法确认百家号身份');
+  }
+  const config = await loadConfig();
+  if (!context || typeof context.serviceUrl !== 'string' || config.url !== context.serviceUrl) {
+    throw new Error('设备连接的服务地址不匹配，请重新配对');
+  }
+  const info = await callDevice(config, '/api/device/me');
+  if (!info.account || typeof info.account.id !== 'string' ||
+      !/^[a-zA-Z0-9_-]{1,80}$/.test(info.account.id)) {
+    throw new Error('请先将这台电脑连接到百家号账号');
+  }
+  if (!context || typeof context.userId !== 'string' || !context.userId ||
+      info.user_id !== context.userId || info.device?.id !== context.deviceId ||
+      info.account.id !== context.accountId) {
+    throw new Error('设备或账号已更换，请重新识别百家号身份');
+  }
+  await callDevice(config, `/api/device/accounts/${encodeURIComponent(info.account.id)}/identity`, identity);
+  return { display_name: identity.display_name };
+}
+
 async function run() {
   const config = await loadConfig();
   process.on('SIGTERM', () => { stopping = true; });
@@ -350,12 +395,14 @@ async function run() {
   event('stopped', '本机执行器已停止。');
 }
 
-try {
-  if (process.argv[2] === 'configure') await configure();
-  else if (process.argv[2] === 'run') await run();
-  else if (process.argv[2] === 'identify') await bindIdentity();
-  else throw new Error('用法：node local-agent/agent.mjs configure | identify | run');
-} catch (error) {
-  event('error', error.message || '本机执行器启动失败。');
-  process.exitCode = 1;
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    if (process.argv[2] === 'configure') await configure();
+    else if (process.argv[2] === 'run') await run();
+    else if (process.argv[2] === 'identify') await bindIdentity();
+    else throw new Error('用法：node local-agent/agent.mjs configure | identify | run');
+  } catch (error) {
+    event('error', error.message || '本机执行器启动失败。');
+    process.exitCode = 1;
+  }
 }

@@ -1,0 +1,12 @@
+{
+  "name": "ego-browser-vendored-control-layer",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "acorn": "^8.16.0"
+  }
+}
