@@ -5,8 +5,8 @@ import WebKit
 
 @MainActor
 final class AgentModel: ObservableObject {
-    @Published var serverURL = ""
-    @Published var workbenchURL: URL?
+    @Published var serverURL = "https://zhanhui.cloud/baijiahao/"
+    @Published var workbenchURL: URL? = URL(string: "https://zhanhui.cloud/baijiahao/")
     @Published var configuredURL: URL?
     @Published var workbenchError = ""
     @Published var deviceToken = ""

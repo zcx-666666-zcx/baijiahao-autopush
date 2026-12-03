@@ -325,6 +325,7 @@ if (Test-Path -LiteralPath $configPath -PathType Leaf) {
         $saved = $null
     } catch { $status.Text = '无法读取设备配置，请重新配置。' }
 }
+if (-not $urlInput.Text) { $urlInput.Text = 'https://zhanhui.cloud/baijiahao/' }
 Refresh-Dependencies
 Set-Controls
 $browser.Add_CoreWebView2InitializationCompleted({
