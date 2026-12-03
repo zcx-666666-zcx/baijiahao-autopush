@@ -7,12 +7,12 @@ try {
   await page.waitForSelector('[class*="bjhIdName"]', { timeout: 20000, state: 'visible' });
   const identity = await page.evaluate(() => {
     if (location.origin !== 'https://baijiahao.baidu.com' || !location.pathname.startsWith('/builder/rc/settings/accountSet')) return null;
-    const containers = [...document.querySelectorAll('[class*="bjhIdName"]')].filter(el => {
+    const containers = [...document.querySelectorAll('[class*="bjhIDCopy"]')].filter(el => {
       const rect = el.getBoundingClientRect();
-      return rect.width > 0 && rect.height > 0 && el.querySelector('[class*="bjhIDCopy"]');
+      return rect.width > 0 && rect.height > 0 && el.querySelectorAll('[class*="bjhIdName"]').length === 1;
     });
     if (containers.length !== 1) return null;
-    const text = containers[0].textContent || '';
+    const text = containers[0].querySelector('[class*="bjhIdName"]').textContent || '';
     const matches = [...text.matchAll(/(?:^|\D)(\d{16})(?!\d)/g)].map(match => match[1]);
     return matches.length === 1 ? matches[0] : null;
   });

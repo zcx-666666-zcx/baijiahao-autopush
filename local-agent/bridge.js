@@ -27,12 +27,12 @@ async function readBoundIdentity() {
     await settings.waitForSelector('[class*="bjhIdName"]', { timeout: 20000, state: 'visible' });
     const identity = await settings.evaluate(() => {
       if (location.origin !== 'https://baijiahao.baidu.com' || !location.pathname.startsWith('/builder/rc/settings/accountSet')) return null;
-      const containers = [...document.querySelectorAll('[class*="bjhIdName"]')].filter(el => {
+      const containers = [...document.querySelectorAll('[class*="bjhIDCopy"]')].filter(el => {
         const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0 && el.querySelector('[class*="bjhIDCopy"]');
+        return r.width > 0 && r.height > 0 && el.querySelectorAll('[class*="bjhIdName"]').length === 1;
       });
       if (containers.length !== 1) return null;
-      const matches = [...(containers[0].textContent || '').matchAll(/(?:^|\D)(\d{16})(?!\d)/g)].map(m => m[1]);
+      const matches = [...(containers[0].querySelector('[class*="bjhIdName"]').textContent || '').matchAll(/(?:^|\D)(\d{16})(?!\d)/g)].map(m => m[1]);
       return matches.length === 1 ? matches[0] : null;
     });
     if (!identity) throw new Error('身份不可核验');
