@@ -49,6 +49,30 @@ class AuthSession(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
 
 
+class Exhibition(Base):
+    __tablename__ = "exhibitions"
+    __table_args__ = (UniqueConstraint("user_id", "source_project", "source_id", name="uq_exhibition_source_user"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    fields: Mapped[dict] = mapped_column(JSON, default=dict)
+    asset_refs: Mapped[list] = mapped_column(JSON, default=list)
+    visible: Mapped[bool] = mapped_column(Boolean, default=True)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    source_project: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    source_id: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
+
+
+class ArticleExhibition(Base):
+    __tablename__ = "article_exhibitions"
+
+    article_id: Mapped[str] = mapped_column(ForeignKey("articles.id"), primary_key=True)
+    exhibition_id: Mapped[str] = mapped_column(ForeignKey("exhibitions.id"), index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+
+
 class Device(Base):
     __tablename__ = "devices"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
@@ -298,3 +322,12 @@ class GenerationRun(Base):
 
 
 Index("uq_generation_slot", GenerationRun.plan_id, GenerationRun.slot, unique=True)
+
+
+class UserModelConfig(Base):
+    __tablename__ = "user_model_configs"
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    base_url: Mapped[str] = mapped_column(String(2048))
+    model: Mapped[str] = mapped_column(String(200))
+    encrypted_key: Mapped[str] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)

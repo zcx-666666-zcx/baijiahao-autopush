@@ -7,6 +7,7 @@ const { pathToFileURL } = require('node:url');
 const { app, BrowserWindow, WebContentsView, ipcMain, session, protocol, dialog } = require('electron');
 const { createBrowserCore } = require('../../embedded-browser/index.cjs');
 const { createPreparation } = require('./prepare-data.cjs');
+const { apiRequestPolicy, readLimitedBody } = require('./workspace-policy.cjs');
 
 const WORKSPACE = 'https://zhanhui.cloud/baijiahao/';
 const LOCAL_WORKSPACE = 'workspace://app/';
@@ -46,7 +47,8 @@ function installWorkspaceProtocol(workSession) {
       const url = new URL(request.url);
       if (url.hostname !== 'app' || url.port || url.username || url.password) return new Response(null, { status: 403 });
       if (url.pathname.startsWith('/api/')) {
-        if (!['GET', 'POST', 'PATCH', 'DELETE'].includes(request.method) || /%2f|%5c|%2e/i.test(url.pathname)) return new Response(null, { status: 400 });
+        const policy = apiRequestPolicy(request.method, url.pathname);
+        if (!policy.allowed) return new Response(null, { status: 400 });
         const destination = new URL(url.pathname.slice(1) + url.search, WORKSPACE);
         const headers = new Headers();
         for (const name of ['accept', 'authorization', 'content-type']) {
@@ -55,23 +57,9 @@ function installWorkspaceProtocol(workSession) {
         }
         let body;
         if (request.body && request.method !== 'GET') {
-          const limit = 12 * 1024 * 1024;
-          const declared = Number(request.headers.get('content-length') || 0);
-          if (Number.isFinite(declared) && declared > limit) return new Response(null, { status: 413 });
-          const reader = request.body.getReader();
-          const chunks = [];
-          let size = 0;
-          while (true) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            size += value.byteLength;
-            if (size > limit) {
-              await reader.cancel().catch(() => {});
-              return new Response(null, { status: 413 });
-            }
-            chunks.push(Buffer.from(value));
-          }
-          body = Buffer.concat(chunks, size);
+          const result = await readLimitedBody(request, policy.limit);
+          if (result.tooLarge) return new Response(null, { status: 413 });
+          body = result.body;
         }
         const response = await fetch(destination, { method: request.method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(120000) });
         if (response.status >= 300 && response.status < 400) return new Response(null, { status: 502 });

@@ -37,12 +37,15 @@ def process_run(run_id):
     with SessionLocal() as db:
         run = db.get(GenerationRun, run_id)
         plan = db.get(GenerationPlan, run.plan_id) if run else None
-        if not run or not plan or run.status != "running":
+        if not run or not plan or run.status != "running" or plan.user_id != run.user_id:
             return
         data = {"topic": plan.topic, "facts": plan.facts, "style": plan.style}
-        model = {"model": plan.model} if plan.model else {}
+        model_name = plan.model
         user_id = run.user_id
     try:
+        from backend.model_config import get_model_config
+        with SessionLocal() as db:
+            model = get_model_config(db, user_id, model_name)
         result = generate_article(data, model)
         with SessionLocal() as db:
             run = db.get(GenerationRun, run_id)
@@ -66,7 +69,7 @@ def process_run(run_id):
             plan.updated_at = now()
             db.commit()
     except Exception:
-        logger.exception("generation failed for run %s", run_id)
+        logger.error("generation failed for run %s", run_id)
         with SessionLocal() as db:
             run = db.get(GenerationRun, run_id)
             if run and run.status == "running":

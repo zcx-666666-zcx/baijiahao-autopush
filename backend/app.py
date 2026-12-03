@@ -17,7 +17,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from backend.models import Account, AccountDevice, AccountDeviceLink, AccountIdentity, ActiveIdentityLock, Article, Asset, AuthSession, Base, DATA_DIR, DesktopIdentityCandidate, DesktopInstallation, DesktopJobClosure, Device, GenerationPlan, GenerationRun, Job, JobDevice, PublicationIdentityClaim, SchemaMigration, SessionLocal, UnknownRecovery, User, engine, now
+from backend.models import Account, AccountDevice, AccountDeviceLink, AccountIdentity, ActiveIdentityLock, Article, ArticleExhibition, Asset, AuthSession, Base, DATA_DIR, DesktopIdentityCandidate, DesktopInstallation, DesktopJobClosure, Device, GenerationPlan, GenerationRun, Job, JobDevice, PublicationIdentityClaim, SchemaMigration, SessionLocal, UnknownRecovery, User, engine, now
 from backend.migrations.multi_device import VERSION as MULTI_DEVICE_MIGRATION_VERSION
 from backend.publication_evidence import valid_submission_evidence
 
@@ -127,9 +127,11 @@ def public_user(user):
     return {"id": user.id, "username": user.username, "is_admin": user.is_admin}
 
 
-def public_article(item):
+def public_article(item, db=None):
+    link = db.get(ArticleExhibition, item.id) if db else None
     return {"id": item.id, "title": item.title, "body": item.body, "facts": item.facts,
-            "asset_ids": item.asset_ids, "status": item.status, "approved": bool(item.approval_hash and hmac.compare_digest(item.approval_hash, article_hash(item))),
+            "asset_ids": item.asset_ids, "exhibition_id": link.exhibition_id if link and link.user_id == item.user_id else None,
+            "status": item.status, "approved": bool(item.approval_hash and hmac.compare_digest(item.approval_hash, article_hash(item))),
             "created_at": iso(item.created_at), "updated_at": iso(item.updated_at)}
 
 
@@ -181,6 +183,7 @@ class ArticleInput(BaseModel):
     body: str = Field(default="", max_length=50000)
     facts: str = Field(default="", max_length=30000)
     asset_ids: list[str] = Field(default_factory=list, max_length=20)
+    exhibition_id: str | None = Field(default=None, max_length=128)
 
 
 class ArticlePatch(BaseModel):
@@ -188,6 +191,7 @@ class ArticlePatch(BaseModel):
     body: str | None = Field(default=None, max_length=50000)
     facts: str | None = Field(default=None, max_length=30000)
     asset_ids: list[str] | None = Field(default=None, max_length=20)
+    exhibition_id: str | None = Field(default=None, max_length=128)
 
 
 class AccountInput(BaseModel):
@@ -233,10 +237,11 @@ class JobInput(BaseModel):
 
 
 class GenerationInput(BaseModel):
-    topic: str = Field(min_length=1, max_length=1000)
-    facts: str = Field(min_length=1, max_length=30000)
+    topic: str = Field(default='', max_length=1000)
+    facts: str = Field(default='', max_length=30000)
     style: str = Field(default="", max_length=3000)
     model: dict = Field(default_factory=dict)
+    exhibition_id: str | None = Field(default=None, max_length=128)
 
 
 class GenerationPlanInput(BaseModel):
@@ -377,7 +382,7 @@ def logout(authorization: str | None = Header(default=None), user: User = Depend
 
 @app.get("/api/articles")
 def list_articles(user: User = Depends(current_user), db: Session = Depends(db_session)):
-    return [public_article(a) for a in db.scalars(select(Article).where(Article.user_id == user.id).order_by(Article.updated_at.desc()))]
+    return [public_article(a, db) for a in db.scalars(select(Article).where(Article.user_id == user.id).order_by(Article.updated_at.desc()))]
 
 
 @app.post("/api/articles", status_code=201)
@@ -385,10 +390,16 @@ def create_article(data: ArticleInput, user: User = Depends(current_user), db: S
     if db.scalar(select(func.count()).select_from(Article).where(Article.user_id == user.id)) >= 500:
         raise HTTPException(429, "草稿数量已达上限")
     checked_assets(db, data.asset_ids, user)
-    obj = Article(user_id=user.id, **data.model_dump())
+    from backend.exhibitions import set_article_exhibition
+    values = data.model_dump()
+    exhibition_id = values.pop('exhibition_id')
+    obj = Article(user_id=user.id, **values)
     db.add(obj)
+    db.flush()
+    if exhibition_id is not None:
+        set_article_exhibition(db, user.id, obj.id, exhibition_id)
     db.commit()
-    return public_article(obj)
+    return public_article(obj, db)
 
 
 @app.patch("/api/articles/{article_id}")
@@ -397,17 +408,22 @@ def edit_article(article_id: str, data: ArticlePatch, authorization: str | None 
     lock_article_changes(db, user, article_id, authorization)
     obj = owned(db, Article, article_id, user)
     values = data.model_dump(exclude_unset=True)
+    has_exhibition = 'exhibition_id' in values
+    exhibition_id = values.pop('exhibition_id', None)
     if any(value is None for value in values.values()):
         raise HTTPException(400, "文章字段不能为 null")
     if "asset_ids" in values:
         checked_assets(db, values["asset_ids"], user)
     for key, value in values.items():
         setattr(obj, key, value)
-    if values:
+    if has_exhibition:
+        from backend.exhibitions import set_article_exhibition
+        set_article_exhibition(db, user.id, obj.id, exhibition_id)
+    if values or has_exhibition:
         obj.approval_hash = ""
         obj.updated_at = now()
     db.commit()
-    return public_article(obj)
+    return public_article(obj, db)
 
 
 @app.post("/api/articles/{article_id}/approve")
@@ -420,7 +436,7 @@ def approve_article(article_id: str, authorization: str | None = Header(default=
     checked_assets(db, obj.asset_ids, user)
     obj.approval_hash = article_hash(obj)
     db.commit()
-    return public_article(obj)
+    return public_article(obj, db)
 
 
 @app.delete("/api/articles/{article_id}")
@@ -430,6 +446,9 @@ def delete_article(article_id: str, authorization: str | None = Header(default=N
     obj = owned(db, Article, article_id, user)
     if db.scalar(select(Job.id).where(Job.article_id == obj.id).limit(1)):
         raise HTTPException(409, "文章已有发布记录，不能删除")
+    link = db.get(ArticleExhibition, obj.id)
+    if link:
+        db.delete(link)
     db.delete(obj)
     db.commit()
     return {"ok": True}
@@ -447,8 +466,35 @@ def lock_article_changes(db, user, article_id, authorization):
 @app.post("/api/generation")
 def generate(data: GenerationInput, user: User = Depends(current_user), db: Session = Depends(db_session)):
     from generation import GenerationError, generate_article
+    from backend.model_config import get_model_config
     if set(data.model) - {"model"}:
         raise HTTPException(400, "模型地址与密钥由服务端配置")
+    config = get_model_config(db, user.id, data.model.get('model', ''))
+    topic, facts = data.topic.strip(), data.facts.strip()
+    image_slots = []
+    if data.exhibition_id:
+        from backend.exhibitions import owned_exhibition
+        exhibition = owned_exhibition(db, user.id, data.exhibition_id, require_visible=True)
+        fields = exhibition.fields or {}
+        topic = topic or str(fields.get('name', '')).strip()
+        labels = {'name': '展会名称', 'start_time': '开始时间', 'end_time': '结束时间', 'venue': '场馆',
+                  'address': '地址', 'city': '城市', 'organizer': '主办方', 'scale': '规模', 'scope': '展品范围',
+                  'highlights': '亮点', 'edition': '届数', 'host': '承办方', 'co_organizer': '协办方',
+                  'audience': '观众', 'exhibitors': '参展商', 'zones': '展区', 'events': '活动', 'admission': '入场'}
+        extracted = '\n'.join(f'{label}：{fields[key]}' for key, label in labels.items()
+                              if isinstance(fields.get(key), str) and fields[key].strip()
+                              and not fields[key].strip().endswith('信息缺失'))
+        facts = '\n'.join(part for part in (extracted, facts) if part)
+        from generation import select_images
+        refs = exhibition.asset_refs or []
+        ids = [ref.get('asset_id') for ref in refs if isinstance(ref, dict)]
+        owned_ids = set(db.scalars(select(Asset.id).where(Asset.user_id == user.id, Asset.id.in_(ids)))) if ids else set()
+        image_slots = select_images([{'id': ref.get('asset_id'), 'kind': ref.get('role')} for ref in refs
+                                     if isinstance(ref, dict) and ref.get('asset_id') in owned_ids])['image_slots']
+        if len(image_slots) != 4:
+            image_slots = []
+    if not topic or not facts or len(facts) > 30000:
+        raise HTTPException(400, '请填写文章主题和不超过 30000 字的参考资料')
     limit = now() - timedelta(minutes=1)
     claimed = db.execute(update(User).where(User.id == user.id,
                          or_(User.last_generation_at.is_(None), User.last_generation_at <= limit))
@@ -458,8 +504,8 @@ def generate(data: GenerationInput, user: User = Depends(current_user), db: Sess
         raise HTTPException(429, "生成请求过于频繁，请稍后再试")
     db.commit()
     try:
-        result = generate_article(data.model_dump(exclude={"model"}), data.model)
-    except (GenerationError, ValueError) as exc:
+        result = generate_article({'topic': topic, 'facts': facts, 'style': data.style}, config)
+    except GenerationError as exc:
         raise HTTPException(400, str(exc)[:500]) from None
     except Exception:
         raise HTTPException(502, "生成服务暂不可用") from None
@@ -471,9 +517,12 @@ def generate(data: GenerationInput, user: User = Depends(current_user), db: Sess
             if paragraphs and sum(map(len, paragraphs)) <= 30000:
                 history.append({"fingerprint": fingerprint(paragraphs)})
         result["warnings"] = [*result.get("warnings", []), *similarity_warnings(
-            result.get("paragraphs", []), history, {"facts": data.facts})]
+            result.get("paragraphs", []), history, {"facts": facts})]
     except Exception:
         result.setdefault("warnings", []).append("历史相似度检查未完成，请人工核对。")
+    result.update({'facts': facts, 'exhibition_id': data.exhibition_id, 'image_slots': image_slots})
+    if data.exhibition_id and not image_slots:
+        result.setdefault('warnings', []).append('展会图片不足三张现场图和一张联系方式图，请手动选择。')
     return result
 
 
@@ -487,6 +536,8 @@ def list_generation_plans(user: User = Depends(current_user), db: Session = Depe
 
 @app.post("/api/generation/plans", status_code=201)
 def create_generation_plan(data: GenerationPlanInput, user: User = Depends(current_user), db: Session = Depends(db_session)):
+    from backend.model_config import get_model_config
+    selected_model = get_model_config(db, user.id, data.model)['model']
     if db.scalar(select(func.count()).select_from(GenerationPlan).where(GenerationPlan.user_id == user.id, GenerationPlan.enabled.is_(True))) >= 5:
         raise HTTPException(429, "启用的生成计划不能超过 5 个")
     if data.next_run_at.tzinfo is None:
@@ -497,6 +548,7 @@ def create_generation_plan(data: GenerationPlanInput, user: User = Depends(curre
     except Exception:
         raise HTTPException(400, "时区无效") from None
     values = data.model_dump()
+    values['model'] = selected_model
     values["next_run_at"] = data.next_run_at.astimezone(timezone.utc).replace(tzinfo=None)
     obj = GenerationPlan(user_id=user.id, **values)
     db.add(obj)
@@ -1379,6 +1431,12 @@ async def browser_finish(account_id: str, user: User = Depends(current_user), db
 
 # Dependencies are injected after the application is defined to avoid a cycle.
 from backend.desktop_jobs import create_router as create_desktop_job_router
+from backend.exhibitions import create_router as create_exhibitions_router
+from backend.model_config import create_router as create_model_config_router
+from backend.legacy_import import create_router as create_legacy_import_router
 import sys
 
 app.include_router(create_desktop_job_router(sys.modules[__name__]))
+app.include_router(create_exhibitions_router(db_session, current_user))
+app.include_router(create_model_config_router(db_session, current_user, lock_desktop_user))
+app.include_router(create_legacy_import_router(current_user=current_user, db_session=db_session, data_dir=DATA_DIR, lock_user=lock_desktop_user))

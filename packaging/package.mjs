@@ -53,6 +53,7 @@ if (args.includes('--build-core')) {
   try {
     const files = [
       'desktop/electron/package.json', 'desktop/electron/main.cjs',
+      'desktop/electron/workspace-policy.cjs',
       'desktop/electron/shell.html', 'desktop/electron/shell.css', 'desktop/electron/shell.js',
       'desktop/electron/shell-preload.cjs', 'desktop/electron/workspace-preload.cjs',
       'desktop/electron/article-picker.html', 'desktop/electron/article-picker.css',

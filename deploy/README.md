@@ -14,7 +14,11 @@ openssl rand -hex 32
 chmod 600 deploy/.env
 ```
 
-把生成的值写入 `WORKER_TOKEN`。验证阶段保持 `REGISTRATION_ENABLED=false` 和 `PUBLISH_ENABLED=false`，并设置 `BOOTSTRAP_ADMIN_USERNAME`、`BOOTSTRAP_ADMIN_PASSWORD` 创建首个管理员；首次登录后可以从环境文件移除初始密码。`MAX_BROWSER_SESSIONS=1` 将浏览器资源限制为单实例，避免占满验证 VPS。模型密钥只由服务端环境配置，不接受客户端传入；不要把它写入文章、日志或 Git。
+把生成的值写入 `WORKER_TOKEN`。验证阶段保持 `REGISTRATION_ENABLED=false` 和 `PUBLISH_ENABLED=false`，并设置 `BOOTSTRAP_ADMIN_USERNAME`、`BOOTSTRAP_ADMIN_PASSWORD` 创建首个管理员；首次登录后可以从环境文件移除初始密码。`MAX_BROWSER_SESSIONS=1` 将浏览器资源限制为单实例，避免占满验证 VPS。
+
+文章生成使用每个用户在应用中填写的模型密钥。部署者须设置 `MODEL_CREDENTIAL_KEY`，它是 32 字节随机值的 URL-safe Base64 编码；缺少或无效时服务端拒绝保存或使用用户密钥。设置 `OPENAI_BASE_URL` 和可选的 `OPENAI_ALLOWED_BASE_URLS`（多个地址以英文逗号分隔），仅允许管理员预先核准的 HTTPS OpenAI 兼容服务。API 和 scheduler 通过同一个 `deploy/.env` 读取这些设置，二者必须使用相同且稳定的加密密钥。不要将真实密钥放入示例、文章、日志或 Git。
+
+**备份与恢复：** `MODEL_CREDENTIAL_KEY` 与数据库分开保存在安全位置，并限制访问；丢失或更换后，现有用户模型密钥将无法解密，需要用户重新填写。恢复数据库时同时恢复对应密钥，密钥轮换须先设计并验证重加密流程，不能直接替换环境变量。数据库备份包含加密后的用户凭据，仍需按敏感数据保护。
 
 2. 构建并启动：
 
