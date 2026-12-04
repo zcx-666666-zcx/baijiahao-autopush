@@ -7,20 +7,41 @@ const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const REQUEST = /^[A-Za-z0-9_-]{43}$/;
 const HISTORY_LIMIT = 1000;
 const randomId = () => randomBytes(32).toString('base64url');
+const IDENTITY = /^[a-f0-9]{64}$/;
+
+function validEvidence(details) {
+  if (!details || details.clicked !== true || details.publish_confirmed !== true || typeof details.url !== 'string' ||
+      /[\x00-\x1f\\%]/.test(details.url)) return false;
+  try {
+    const rawPath = /^https:\/\/baijiahao\.baidu\.com(?::443)?(\/[^?#]*)(?:[?#]|$)/.exec(details.url)?.[1];
+    const url = new URL(details.url);
+    if (!rawPath || rawPath.split('/').some(part => part === '.' || part === '..') ||
+        url.protocol !== 'https:' || url.hostname !== 'baijiahao.baidu.com' || url.username || url.password ||
+        (url.port && url.port !== '443')) return false;
+    return details.evidence === 'success_url' ?
+      url.pathname === '/builder/rc/clue' || url.pathname.startsWith('/builder/rc/clue/') :
+      details.evidence === 'success_text' && url.pathname === '/builder/rc/edit';
+  } catch { return false; }
+}
 
 function validate(record, userId) {
   if (!record || record.version !== 1 || record.userId !== userId || !REQUEST.test(record.requestId || '') ||
       !REQUEST.test(record.closeChallenge || '') || !['claiming', 'empty', 'pending', 'assigned', 'terminal', 'closed'].includes(record.phase) ||
       (record.jobId != null && !ID.test(record.jobId))) throw new Error('本机任务记录异常，请人工核查');
   if (record.event && (!REQUEST.test(record.event.event_id || '') ||
-      !['failed', 'needs_login'].includes(record.event.state) || typeof record.event.error !== 'string' ||
+      !['failed', 'needs_login', 'confirmed', 'unknown'].includes(record.event.state) || typeof record.event.error !== 'string' ||
       !record.event.details || typeof record.event.details !== 'object' || Array.isArray(record.event.details))) {
     throw new Error('本机任务记录异常，请人工核查');
   }
   if (record.history !== undefined && (!Array.isArray(record.history) || record.history.length > HISTORY_LIMIT ||
       record.history.some(item => !item || !REQUEST.test(item.requestId || '') || !ID.test(item.jobId || '') ||
-        !REQUEST.test(item.eventId || '') || !['failed', 'needs_login'].includes(item.state)))) {
+        !REQUEST.test(item.eventId || '') || !['failed', 'needs_login', 'confirmed'].includes(item.state)))) {
     throw new Error('本机任务历史记录异常，请人工核查');
+  }
+  if (record.submitEvent && (!REQUEST.test(record.submitEvent.event_id || '') || record.submitEvent.state !== 'submitting' ||
+      record.submitEvent.error !== '' || record.submitEvent.details?.observed_identity?.kind !== 'baijiahao_id_sha256_v1' ||
+      !IDENTITY.test(record.submitEvent.details?.observed_identity?.value || ''))) {
+    throw new Error('本机任务记录异常，请人工核查');
   }
   return record;
 }
@@ -70,7 +91,7 @@ async function claimNew(scope, includeFresh = false) {
     if (previous.phase === 'closed') {
       if (previous.closePending !== false || previous.eventAcknowledged !== true || !previous.jobId ||
           !previous.event || previous.event.state !== previous.serverState ||
-          !['failed', 'needs_login'].includes(previous.serverState)) {
+          !['failed', 'needs_login', 'confirmed'].includes(previous.serverState)) {
         throw new Error('关闭回执尚未确认，请人工核查');
       }
       if (history.length >= HISTORY_LIMIT) throw new Error('本机任务历史记录已满，请人工处理');
@@ -102,6 +123,7 @@ export async function withPreparationScope(input, callback) {
     let downloaded = false;
     let downloadedAssets;
     let operationFailure;
+    let submissionInvoked = false;
     const pending = new Set();
     function execute(operation) {
       if (!active) return Promise.reject(new Error('本机任务操作已结束'));
@@ -134,6 +156,37 @@ export async function withPreparationScope(input, callback) {
           return execute(async () => {
             downloadedAssets = await scope.downloadAssets(job);
             return downloadedAssets;
+          });
+        },
+        submitOnce(job, identity, dispatchAndObserve) {
+          if (!active) return Promise.reject(new Error('本机任务操作已结束'));
+          if (submissionInvoked || !freshJob || job !== freshJob || typeof dispatchAndObserve !== 'function' ||
+              !identity || identity.kind !== 'baijiahao_id_sha256_v1' || !IDENTITY.test(identity.value || '') ||
+              identity.kind !== job.expected_identity?.kind || identity.value !== job.expected_identity?.value) {
+            return Promise.reject(new Error('提交条件不满足，请人工核查'));
+          }
+          submissionInvoked = true;
+          return execute(async () => {
+            const record = validate(await scope.journal.read(), scope.userId);
+            if (record.phase !== 'assigned' || record.serverState !== 'preparing' || record.jobId !== job.id ||
+                record.submitEvent || record.event) throw new Error('任务状态不允许提交，请人工核查');
+            record.submitEvent = { event_id: randomId(), state: 'submitting', error: '',
+              details: { observed_identity: { kind: identity.kind, value: identity.value } } };
+            await scope.journal.write(record);
+            const acknowledgement = await scope.post(`/api/desktop/jobs/${encodeURIComponent(job.id)}/state`, record.submitEvent);
+            if (acknowledgement?.ok !== true || acknowledgement.state !== 'submitting' ||
+                acknowledgement.recovery_only !== false) throw new Error('提交登记未确认，请人工核查');
+            record.serverState = 'submitting';
+            record.submissionDispatchStarted = true;
+            await scope.journal.write(record);
+            let details;
+            try { details = await dispatchAndObserve(); } catch { details = null; }
+            const confirmed = validEvidence(details);
+            record.event = { event_id: randomId(), state: confirmed ? 'confirmed' : 'unknown',
+              error: confirmed ? '' : '发布结果未确认，请勿重复提交',
+              details: confirmed ? { clicked: true, publish_confirmed: true, url: details.url, evidence: details.evidence } : {} };
+            await scope.journal.write(record);
+            return sendEvent(scope, record);
           });
         },
       }));
@@ -198,6 +251,25 @@ export async function recoverState(input) {
   });
 }
 
+// A restarted or interrupted submit is always recovery-only: never click again.
+export async function recoverSubmission(input) {
+  return use(input, async scope => {
+    const record = validate(await scope.journal.read(), scope.userId);
+    if (!record.submitEvent || !record.jobId || record.phase === 'closed') throw new Error('没有可恢复的提交记录');
+    if (record.event) {
+      if (record.eventAcknowledged) return summary(record);
+      return sendEvent(scope, record);
+    }
+    const acknowledgement = await scope.post(`/api/desktop/jobs/${encodeURIComponent(record.jobId)}/state`, record.submitEvent);
+    if (acknowledgement?.ok !== true || acknowledgement.state !== 'submitting' ||
+        typeof acknowledgement.recovery_only !== 'boolean') throw new Error('提交登记未确认，请人工核查');
+    record.serverState = 'submitting';
+    record.event = { event_id: randomId(), state: 'unknown', error: '发布结果未确认，请勿重复提交', details: {} };
+    await scope.journal.write(record);
+    return sendEvent(scope, record);
+  });
+}
+
 export async function abandonPendingClaim(input) {
   return use(input, async scope => {
     const record = validate(await scope.journal.read(), scope.userId);
@@ -226,10 +298,10 @@ export async function reportBrowserClosed(input, cleanup) {
     const record = validate(await scope.journal.read(), scope.userId);
     if (record.phase !== 'terminal' || !record.jobId || !record.eventAcknowledged ||
         !record.event || record.event.state !== record.serverState ||
-        !['failed', 'needs_login'].includes(record.serverState) ||
+        !['failed', 'needs_login', 'confirmed'].includes(record.serverState) ||
         !cleanup || cleanup.jobId !== record.jobId ||
         cleanup.automaticResult?.cleanupConfirmed !== true ||
-        cleanup.automaticResult?.submissionAttempted !== false) {
+        cleanup.automaticResult?.submissionAttempted !== (record.serverState === 'confirmed')) {
       throw new Error('任务结果或浏览器关闭状态未确认，请人工核查');
     }
     record.closePending = true;

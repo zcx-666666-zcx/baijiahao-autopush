@@ -88,6 +88,37 @@ const readBodySources = async () => await js(String.raw`
   return [...holder.querySelectorAll('img')].map(img => img.src || img.getAttribute('src') || '');
 })()`);
 
+// Check the prepared text and image order without logging article content.
+const requirePreparedBody = async () => {
+  const result = await js(`(() => {
+    const editor = document.querySelector('#ueditor_0')?.contentWindow?.editor;
+    if (!editor || typeof editor.getContent !== 'function') return false;
+    const holder = document.createElement('div');
+    holder.innerHTML = editor.getContent();
+    const expected = ${JSON.stringify(A.paras)}.map(value => {
+      const node = document.createElement('div');
+      node.innerHTML = value;
+      return (node.textContent || '').replace(/\\s/g, '');
+    });
+    const parts = [''];
+    let images = 0;
+    let valid = true;
+    const visit = node => {
+      if (node.nodeType === Node.TEXT_NODE) parts[parts.length - 1] += node.nodeValue || '';
+      else if (node.nodeType === Node.ELEMENT_NODE && node.tagName === 'IMG') {
+        if (!node.getAttribute('src')) valid = false;
+        images++;
+        parts.push('');
+      } else for (const child of node.childNodes) visit(child);
+    };
+    visit(holder);
+    const wanted = [expected[0], '', expected[1], expected[2], expected[3]];
+    return valid && images === 4 && parts.length === wanted.length &&
+      parts.every((part, index) => part.replace(/\\s/g, '') === wanted[index]);
+  })()`);
+  if (result !== true) throw new Error('正文或图片顺序未核对通过，请重新准备');
+};
+
 const insert = async (text) => {
   const textJson = JSON.stringify(text);
   await js(String.raw`

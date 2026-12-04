@@ -3,4 +3,5 @@
 
 const bodySources = await readBodySources();
 if (!Array.isArray(bodySources) || bodySources.length !== 4) throw new Error('body image contract failed: ' + bodySources.length);
+await requirePreparedBody();
 await checkpoint('body_ready', { bodySources });

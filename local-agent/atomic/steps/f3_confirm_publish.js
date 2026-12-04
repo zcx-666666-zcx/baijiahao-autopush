@@ -2,6 +2,7 @@
 // 只确认最终按钮可见，绝不点击发布。
 // 页面辅助注入不随导航保留，使用前先确保注入
 await bjhEnsure();
+await requirePreparedBody();
 
 const coverReadiness = await readCoverReadiness();
 cliLog('COVER_READINESS ' + JSON.stringify(coverReadiness));
