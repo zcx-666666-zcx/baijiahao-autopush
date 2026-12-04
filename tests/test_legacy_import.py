@@ -91,6 +91,25 @@ class LegacyImportTests(unittest.TestCase):
         other = self.commit(raw, digest)
         self.assertFalse(other.json()['already_imported'])
 
+    def test_later_article_import_adds_images_to_existing_exhibition(self):
+        expo_only = package(lambda m: m.update(articles=[]))
+        # A bundle with no articles contains no image entries.
+        output = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(expo_only)) as old, zipfile.ZipFile(output, 'w') as new:
+            new.writestr('manifest.json', old.read('manifest.json'))
+        expo_only = output.getvalue()
+        first = self.preview(expo_only)
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(self.commit(expo_only, first.json()['sha256']).status_code, 200)
+        raw = package()
+        second = self.preview(raw)
+        self.assertEqual(second.status_code, 200, second.text)
+        self.assertEqual(self.commit(raw, second.json()['sha256']).status_code, 200)
+        with self.sessions() as db:
+            expo = db.scalar(select(Exhibition))
+            self.assertEqual(len(expo.asset_refs), 4)
+            self.assertEqual([ref['role'] for ref in expo.asset_refs], ['scene', 'contact', 'scene', 'scene'])
+
     def test_changed_archive_and_malicious_entry_rejected_before_write(self):
         raw = package(); preview = self.preview(raw).json()
         self.assertEqual(self.commit(raw + b'x', preview['sha256']).status_code, 409)

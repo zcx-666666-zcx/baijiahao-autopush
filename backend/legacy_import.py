@@ -356,13 +356,19 @@ def create_router(*, current_user, db_session, data_dir, lock_user=None):
                 db.add(article); db.flush()
                 db.add(ArticleExhibition(article_id=article.id, exhibition_id=expo.id, user_id=user.id))
                 db.add(ImportedArticle(user_id=user.id, project=PROJECT, source_id=item['source']['id'], article_id=article.id))
-                if expo.id in new_expos:
-                    refs = list(expo.asset_refs or [])
-                    for image in item['images']:
-                        ref = {'asset_id': assets[image['path']].id, 'role': image['role']}
-                        if ref not in refs:
-                            refs.append(ref)
+                refs = list(expo.asset_refs or [])
+                original = len(refs)
+                existing_ids = {ref.get('asset_id') for ref in refs if isinstance(ref, dict)}
+                for image in item['images']:
+                    asset_id = assets[image['path']].id
+                    if asset_id not in existing_ids and len(refs) < 50:
+                        refs.append({'asset_id': asset_id, 'role': image['role']})
+                        existing_ids.add(asset_id)
+                if len(refs) != original:
                     expo.asset_refs = refs
+                    if expo.id not in new_expos:
+                        expo.revision += 1
+                        expo.updated_at = now()
                 counts['articles'] += 1
             db.add(ImportBatch(user_id=user.id, sha256=digest, result=counts))
             db.delete(receipt)
