@@ -124,8 +124,35 @@ function isBaijiahaoEditor(url) {
   } catch { return false; }
 }
 let preparingText = false;
+let selectingImage = false;
+async function selectPublicationImage(articleId, index) {
+  if (selectingImage || preparingText) throw new Error('正在处理文章，请稍候');
+  const tab = tabs.get(currentTab);
+  const web = tab?.view.webContents;
+  if (!web || web.isDestroyed() || !isBaijiahaoEditor(web.getURL())) throw new Error('请先在右侧打开百家号图文编辑页');
+  selectingImage = true;
+  let attached = false;
+  try {
+    const image = await db('publicationImage', { id: articleId, index });
+    if (tabs.get(currentTab) !== tab || web.isDestroyed() || !isBaijiahaoEditor(web.getURL())) throw new Error('页面已切换，请重新选择图片');
+    if (web.debugger.isAttached()) throw new Error('当前页面正在调试，请关闭调试器后重试');
+    web.debugger.attach('1.3');
+    attached = true;
+    const document = await web.debugger.sendCommand('DOM.getDocument', { depth: 0 });
+    if (!isBaijiahaoEditor(document.root.documentURL || '')) throw new Error('编辑页已切换');
+    const result = await web.debugger.sendCommand('DOM.querySelectorAll', { nodeId: document.root.nodeId, selector: '[role="dialog"] input[type="file"][name="media"][accept="image/*"]' });
+    if (result.nodeIds.length !== 1) throw new Error('请先打开百家号的本地图片上传弹窗');
+    if (tabs.get(currentTab) !== tab || web.isDestroyed() || !isBaijiahaoEditor(web.getURL())) throw new Error('编辑页已切换');
+    await web.debugger.sendCommand('DOM.setFileInputFiles', { nodeId: result.nodeIds[0], files: [image.path] });
+    if (tabs.get(currentTab) !== tab || web.isDestroyed() || !isBaijiahaoEditor(web.getURL())) throw new Error('图片选择期间页面已切换，请检查上传窗口');
+    return { ok: true };
+  } finally {
+    if (attached && !web.isDestroyed() && web.debugger.isAttached()) web.debugger.detach();
+    selectingImage = false;
+  }
+}
 async function preparePublicationText(articleId) {
-  if (preparingText) throw new Error('正在填写文章，请稍候');
+  if (preparingText || selectingImage) throw new Error('正在处理文章，请稍候');
   const tab = tabs.get(currentTab);
   const web = tab?.view.webContents;
   if (!web || web.isDestroyed() || !isBaijiahaoEditor(web.getURL())) throw new Error('请先在右侧打开百家号图文编辑页并登录');
@@ -205,6 +232,10 @@ app.whenReady().then(async () => {
   ipcMain.handle('studio:prepare-text', (event, articleId) => {
     if (!trusted(event) || typeof articleId !== 'string' || articleId.length > 128) throw new Error('操作不可用');
     return preparePublicationText(articleId);
+  });
+  ipcMain.handle('studio:select-publication-image', (event, articleId, index) => {
+    if (!trusted(event) || typeof articleId !== 'string' || articleId.length > 128 || !Number.isInteger(index) || index < 0 || index > 3) throw new Error('操作不可用');
+    return selectPublicationImage(articleId, index);
   });
   const generation = createGeneration({ directory: path.join(app.getPath('userData'), 'workspace'), safeStorage });
   ipcMain.handle('studio:model', (event, action, payload) => {

@@ -210,6 +210,17 @@ const operations = {
     const item = db.prepare('SELECT title,body FROM articles WHERE id=?').get(id);
     return { title: item.title, body: item.body };
   },
+  publicationImage(input) {
+    if (!input || typeof input.id !== 'string' || !Number.isInteger(input.index) || input.index < 0 || input.index > 3) throw new Error('图片选择无效');
+    const preview = operations.publicationPreview(input.id);
+    if (preview.warnings.length) throw new Error(preview.warnings.join('；'));
+    const selected = db.prepare('SELECT i.* FROM article_images a JOIN images i ON i.id=a.image_id WHERE a.article_id=? AND a.position=?').get(input.id, input.index);
+    if (!selected) throw new Error('文章图片不存在');
+    const target = path.join(imageDirectory, selected.digest + selected.extension);
+    const bytes = fs.readFileSync(target);
+    if (bytes.length !== selected.size || createHash('sha256').update(bytes).digest('hex') !== selected.digest) throw new Error('文章图片已损坏');
+    return { path: target };
+  },
   beginPublication(input) {
     if (!input || typeof input.articleId !== 'string' || typeof input.accountId !== 'string' || !/^[a-f0-9]{64}$/.test(input.accountId)) throw new Error('发布账号无法确认');
     return transaction(() => {
