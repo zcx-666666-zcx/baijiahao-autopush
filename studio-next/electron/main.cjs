@@ -231,7 +231,15 @@ async function inspectPreparedPage(articleId) {
       const titleMatches = normalize(titles[0].innerText) === normalize(expected.title);
       const textMatches = blocks.length === expected.paragraphs.length && blocks.every((element, index) => ['P','DIV'].includes(element.tagName) && normalize(element.innerText) === normalize(expected.paragraphs[index]));
       const cover = document.querySelector('input[name="cover"][value="three"]');
-      return {titleMatches, textMatches, paragraphs: blocks.length, images: body.querySelectorAll('img').length, threeCovers: Boolean(cover?.checked)};
+      const optionState = selector => {
+        const labels = [...document.querySelectorAll(selector)].map(node => node.closest('label')).filter(visible);
+        if (labels.length !== 1) return null;
+        const boxes = labels[0].querySelectorAll('input[type="checkbox"]');
+        return boxes.length === 1 && !boxes[0].disabled ? boxes[0].checked : null;
+      };
+      return {titleMatches, textMatches, paragraphs: blocks.length, images: body.querySelectorAll('img').length,
+        threeCovers: cover && visible(cover.closest('label')) ? cover.checked : null,
+        autoVideo: optionState('.ttv'), autoPodcast: optionState('.ai_tts'), aiDeclaration: optionState('.aigc_bjh_status')};
     })()`;
     const result = await current.web.executeJavaScript(source);
     await verifyPreparation(articleId);
