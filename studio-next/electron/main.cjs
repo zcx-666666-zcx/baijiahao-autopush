@@ -155,8 +155,9 @@ function isBaijiahaoEditor(url) {
 }
 let preparingText = false;
 let selectingImage = false;
-async function selectPublicationImage(articleId, index) {
+async function selectPublicationImage(articleId, index, kind) {
   if (selectingImage || preparingText) throw new Error('正在处理文章，请稍候');
+  if (!['body', 'cover'].includes(kind) || (kind === 'cover' && index === 1)) throw new Error('封面只能使用现场图');
   const tab = tabs.get(currentTab);
   const web = tab?.view.webContents;
   if (!web || web.isDestroyed() || !isBaijiahaoEditor(web.getURL())) throw new Error('请先在右侧打开百家号图文编辑页');
@@ -164,6 +165,7 @@ async function selectPublicationImage(articleId, index) {
   let attached = false;
   try {
     const image = await db('publicationImage', { id: articleId, index });
+    if (kind === 'cover' && image.size > 5 * 1024 * 1024) throw new Error('百家号封面图片不能超过 5 MB');
     if (tabs.get(currentTab) !== tab || web.isDestroyed() || !isBaijiahaoEditor(web.getURL())) throw new Error('页面已切换，请重新选择图片');
     if (web.debugger.isAttached()) throw new Error('当前页面正在调试，请关闭调试器后重试');
     web.debugger.attach('1.3');
@@ -176,12 +178,15 @@ async function selectPublicationImage(articleId, index) {
     if (!resolved.object?.objectId) throw new Error('无法确认上传控件');
     const checked = await web.debugger.sendCommand('Runtime.callFunctionOn', {
       objectId: resolved.object.objectId,
-      functionDeclaration: `function () {
+      functionDeclaration: `function (kind) {
         const dialog = this.closest('[role="dialog"]');
         const panel = this.closest('[role="tabpanel"]');
         const active = panel && panel.classList.contains('cheetah-tabs-tabpane-active');
-        return Boolean(this.isConnected && dialog && dialog.getClientRects().length && active && panel.getClientRects().length && !this.disabled && this.files && this.files.length === 0);
+        const expectedPanel = kind === 'body' ? '本地图片' : '正文/本地上传';
+        const tab = panel && panel.getAttribute('aria-labelledby') && document.getElementById(panel.getAttribute('aria-labelledby'));
+        return Boolean(this.isConnected && dialog && dialog.getClientRects().length && active && panel.getClientRects().length && tab && tab.textContent.trim() === expectedPanel && this.multiple === (kind === 'body') && !this.disabled && this.files && this.files.length === 0);
       }`,
+      arguments: [{ value: kind }],
       returnByValue: true
     });
     if (checked.exceptionDetails || checked.result?.value !== true) throw new Error('请在可见的本地图片弹窗中完成当前操作后重试');
@@ -280,9 +285,9 @@ app.whenReady().then(async () => {
     if (!trusted(event) || typeof articleId !== 'string' || articleId.length > 128) throw new Error('操作不可用');
     return preparePublicationText(articleId);
   });
-  ipcMain.handle('studio:select-publication-image', (event, articleId, index) => {
-    if (!trusted(event) || typeof articleId !== 'string' || articleId.length > 128 || !Number.isInteger(index) || index < 0 || index > 3) throw new Error('操作不可用');
-    return selectPublicationImage(articleId, index);
+  ipcMain.handle('studio:select-publication-image', (event, articleId, index, kind) => {
+    if (!trusted(event) || typeof articleId !== 'string' || articleId.length > 128 || !Number.isInteger(index) || index < 0 || index > 3 || !['body', 'cover'].includes(kind)) throw new Error('操作不可用');
+    return selectPublicationImage(articleId, index, kind);
   });
   const generation = createGeneration({ directory: path.join(app.getPath('userData'), 'workspace'), safeStorage });
   ipcMain.handle('studio:model', (event, action, payload) => {

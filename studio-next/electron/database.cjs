@@ -227,7 +227,7 @@ const operations = {
     const target = path.join(imageDirectory, selected.digest + selected.extension);
     const bytes = fs.readFileSync(target);
     if (bytes.length !== selected.size || createHash('sha256').update(bytes).digest('hex') !== selected.digest) throw new Error('文章图片已损坏');
-    return { path: target };
+    return { path: target, size: selected.size };
   },
   beginPublication(input) {
     if (!input || typeof input.articleId !== 'string' || typeof input.accountId !== 'string' || !/^[a-f0-9]{64}$/.test(input.accountId)) throw new Error('发布账号无法确认');
