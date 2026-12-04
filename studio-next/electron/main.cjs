@@ -1,0 +1,136 @@
+'use strict';
+
+const { app, BrowserWindow, WebContentsView, ipcMain, dialog, session } = require('electron');
+const { Worker } = require('node:worker_threads');
+const { randomUUID } = require('node:crypto');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+
+const home = pathToFileURL(path.join(__dirname, 'newtab.html')).href;
+const tabs = new Map();
+let currentTab;
+let mainWindow;
+let database;
+let nextRequest = 0;
+const pending = new Map();
+let pageBounds = { x: 0, y: 0, width: 0, height: 0 };
+
+function db(action, payload) {
+  return new Promise((resolve, reject) => {
+    const id = ++nextRequest;
+    pending.set(id, { resolve, reject });
+    database.postMessage({ id, action, payload });
+  });
+}
+function validWebUrl(value) {
+  try { const url = new URL(value); return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password; }
+  catch { return false; }
+}
+function toUrl(value) {
+  const input = String(value || '').trim();
+  if (!input) return home;
+  if (input.length > 4096 || /[\x00-\x1f\x7f]/.test(input)) throw new Error('网址无效');
+  const candidate = /^(https?:\/\/|localhost(?::|\/|$)|[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:[:/?#]|$))/i.test(input);
+  if (!candidate) return `https://www.baidu.com/s?wd=${encodeURIComponent(input)}`;
+  const url = /^https?:\/\//i.test(input) ? input : `https://${input}`;
+  if (!validWebUrl(url)) throw new Error('只支持普通网页地址');
+  return url;
+}
+function snapshot() {
+  return { active: currentTab, tabs: [...tabs.values()].map(({ id, view }) => {
+    const web = view.webContents, url = web.getURL();
+    return { id, title: url === home ? '新标签页' : (web.getTitle() || '新标签页'), url: url === home ? '' : url,
+      loading: web.isLoading(), back: web.navigationHistory.canGoBack(), forward: web.navigationHistory.canGoForward() };
+  }) };
+}
+function notify() { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('browser:changed', snapshot()); }
+function layout() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const [width, height] = mainWindow.getContentSize();
+  const x = Math.max(0, Math.min(width, Math.round(pageBounds.x)));
+  const y = Math.max(0, Math.min(height, Math.round(pageBounds.y)));
+  const w = Math.max(0, Math.min(width - x, Math.round(pageBounds.width)));
+  const h = Math.max(0, Math.min(height - y, Math.round(pageBounds.height)));
+  for (const tab of tabs.values()) {
+    tab.view.setBounds({ x, y, width: w, height: h });
+    tab.view.setVisible(tab.id === currentTab && w > 0 && h > 0);
+  }
+}
+async function addTab(address = '') {
+  if (tabs.size >= 24) throw new Error('标签页数量已达上限');
+  const id = randomUUID();
+  const view = new WebContentsView({ webPreferences: { partition: 'persist:studio-sites', sandbox: true, contextIsolation: true, nodeIntegration: false } });
+  const web = view.webContents;
+  tabs.set(id, { id, view });
+  mainWindow.contentView.addChildView(view);
+  currentTab = id;
+  web.setWindowOpenHandler(({ url }) => { if (validWebUrl(url)) void addTab(url); return { action: 'deny' }; });
+  web.on('will-navigate', (event, url) => { if (url !== home && !validWebUrl(url)) event.preventDefault(); });
+  web.on('will-redirect', (event, url) => { if (!validWebUrl(url)) event.preventDefault(); });
+  for (const name of ['page-title-updated', 'did-start-loading', 'did-stop-loading', 'did-navigate', 'did-navigate-in-page']) web.on(name, notify);
+  layout(); notify();
+  try { await web.loadURL(toUrl(address)); } catch { notify(); }
+  return id;
+}
+async function browserCommand(action, value) {
+  const tab = tabs.get(currentTab), web = tab?.view.webContents;
+  switch (action) {
+    case 'new': return addTab();
+    case 'activate': if (tabs.has(value)) currentTab = value; break;
+    case 'close': {
+      const closing = tabs.get(value);
+      if (!closing) break;
+      tabs.delete(value); mainWindow.contentView.removeChildView(closing.view); closing.view.webContents.close();
+      if (!tabs.size) return addTab();
+      if (currentTab === value) currentTab = [...tabs.keys()].at(-1);
+      break;
+    }
+    case 'navigate': if (web) await web.loadURL(toUrl(value)); break;
+    case 'back': if (web?.navigationHistory.canGoBack()) web.navigationHistory.goBack(); break;
+    case 'forward': if (web?.navigationHistory.canGoForward()) web.navigationHistory.goForward(); break;
+    case 'reload': web?.reload(); break;
+    case 'home': if (web) await web.loadURL(home); break;
+    default: throw new Error('操作不可用');
+  }
+  layout(); notify(); return true;
+}
+function trusted(event) { return event.sender === mainWindow.webContents && event.senderFrame === mainWindow.webContents.mainFrame; }
+
+app.whenReady().then(async () => {
+  database = new Worker(path.join(__dirname, 'database.cjs'), { workerData: { directory: path.join(app.getPath('userData'), 'workspace') } });
+  database.on('message', ({ id, value, error }) => {
+    const request = pending.get(id); if (!request) return; pending.delete(id);
+    if (error) request.reject(new Error(error)); else request.resolve(value);
+  });
+  const failDatabase = error => { for (const request of pending.values()) request.reject(error); pending.clear(); };
+  database.on('error', failDatabase);
+  database.on('exit', code => { if (code) failDatabase(new Error('本地资料服务已停止')); });
+  session.fromPartition('persist:studio-sites').setPermissionRequestHandler((_web, _permission, callback) => callback(false));
+  mainWindow = new BrowserWindow({ width: 1500, height: 920, minWidth: 900, minHeight: 600, title: '展会云',
+    autoHideMenuBar: true,
+    ...(process.platform === 'win32' ? { titleBarStyle: 'hidden', titleBarOverlay: { color: '#f4f7f7', symbolColor: '#304447', height: 40 } } : {}),
+    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false } });
+  mainWindow.setMenuBarVisibility(false);
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', event => event.preventDefault());
+  ipcMain.handle('studio:database', (event, action, payload) => {
+    if (!trusted(event) || !['listExhibitions', 'saveExhibition', 'listArticles', 'saveArticle', 'listImages', 'imageData'].includes(action)) throw new Error('操作不可用');
+    return db(action, payload);
+  });
+  ipcMain.handle('studio:add-images', async event => {
+    if (!trusted(event)) throw new Error('操作不可用');
+    const result = await dialog.showOpenDialog(mainWindow, { properties: ['openFile', 'multiSelections'], filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp'] }] });
+    return result.canceled ? [] : db('addImages', result.filePaths);
+  });
+  ipcMain.handle('browser:command', (event, action, value) => { if (!trusted(event)) throw new Error('操作不可用'); return browserCommand(action, value); });
+  ipcMain.handle('browser:bounds', (event, bounds) => {
+    if (!trusted(event) || !bounds || !['x', 'y', 'width', 'height'].every(key => Number.isFinite(bounds[key]))) throw new Error('位置无效');
+    pageBounds = bounds; layout();
+  });
+  ipcMain.handle('browser:state', event => { if (!trusted(event)) throw new Error('操作不可用'); return snapshot(); });
+  mainWindow.on('resize', layout);
+  mainWindow.on('closed', () => { for (const tab of tabs.values()) tab.view.webContents.close(); tabs.clear(); void database.terminate(); });
+  await mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
+  await addTab();
+}).catch(error => { dialog.showErrorBox('展会云无法启动', error.message); app.quit(); });
+app.on('window-all-closed', () => app.quit());

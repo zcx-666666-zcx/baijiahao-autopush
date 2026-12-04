@@ -1,0 +1,141 @@
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { ArrowLeft, ArrowRight, BriefcaseBusiness, Check, ChevronLeft, ChevronRight, FileText, Globe2, Image as ImageIcon, LayoutPanelLeft, LayoutPanelTop, Maximize2, PanelLeftClose, PanelRightClose, Plus, RefreshCw, Search, Upload, X } from 'lucide-react';
+import './style.css';
+
+const api = window.studio;
+const pages = [
+  { id: 'exhibitions', label: '展会管理', icon: BriefcaseBusiness },
+  { id: 'articles', label: '我的文章', icon: FileText },
+  { id: 'images', label: '图片素材', icon: ImageIcon },
+];
+const fields = [
+  ['city', '城市'], ['venue', '场馆'], ['address', '详细地址'], ['start', '开始日期'], ['end', '结束日期'],
+  ['organizer', '主办单位'], ['scope', '展品范围'], ['highlights', '展会亮点'],
+];
+const blankExhibition = () => ({ name: '', details: Object.fromEntries(fields.map(([key]) => [key, ''])) });
+const blankArticle = () => ({ title: '', body: '', exhibitionId: '', imageIds: [] });
+
+function IconButton({ title, children, ...props }) {
+  return <button type="button" className="icon-button" title={title} aria-label={title} {...props}>{children}</button>;
+}
+function ImagePreview({ image, selected, onClick }) {
+  const [src, setSrc] = useState('');
+  const element = useRef(null);
+  useEffect(() => {
+    let alive = true;
+    const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) { observer.disconnect(); api.data('imageData', image.id).then(value => { if (alive) setSrc(value); }).catch(() => {}); } }, { rootMargin: '150px' });
+    if (element.current) observer.observe(element.current);
+    return () => { alive = false; observer.disconnect(); };
+  }, [image.id]);
+  return <button ref={element} type="button" className={`image-tile ${selected ? 'selected' : ''}`} onClick={onClick} title={image.name}>
+    <span className="thumbnail">{src ? <img src={src} alt="" /> : <ImageIcon size={21} />}{selected && <span className="image-selected"><Check size={13} /></span>}</span>
+    <span className="image-name">{image.name}</span>
+  </button>;
+}
+function Workspace({ onFull, onCollapse, showSplit }) {
+  const [page, setPage] = useState('exhibitions');
+  const [exhibitions, setExhibitions] = useState([]);
+  const [articles, setArticles] = useState([]);
+  const [images, setImages] = useState([]);
+  const [editor, setEditor] = useState(null);
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [query, setQuery] = useState('');
+  const reload = useCallback(async () => {
+    const [e, a, i] = await Promise.all([api.data('listExhibitions'), api.data('listArticles'), api.data('listImages')]);
+    setExhibitions(e); setArticles(a); setImages(i);
+  }, []);
+  useEffect(() => { reload().catch(error => setMessage(error.message)); }, [reload]);
+  const perform = async action => {
+    if (busy) return;
+    setBusy(true); setMessage('');
+    try { await action(); await reload(); }
+    catch (error) { setMessage(error.message || '操作未完成'); }
+    finally { setBusy(false); }
+  };
+  const save = event => {
+    event.preventDefault();
+    void perform(async () => {
+      await api.data(page === 'exhibitions' ? 'saveExhibition' : 'saveArticle', editor);
+      setEditor(null); setMessage('已保存');
+    });
+  };
+  const upload = () => void perform(async () => { await api.addImages(); });
+  const go = id => { setPage(id); setEditor(null); setQuery(''); setMessage(''); };
+  const term = query.trim().toLocaleLowerCase();
+  const shownExhibitions = exhibitions.filter(item => `${item.name} ${item.details.city || ''} ${item.details.venue || ''}`.toLocaleLowerCase().includes(term));
+  const shownArticles = articles.filter(item => item.title.toLocaleLowerCase().includes(term));
+  return <section className="workspace">
+    <header className="workspace-top"><div className="brand"><span className="brand-mark"><LayoutPanelTop size={17}/></span><strong>展会云</strong><span>工作台</span></div><div className="top-actions">{showSplit && <><IconButton title="展开工作区" onClick={onFull}><Maximize2 size={16}/></IconButton><IconButton title="收起工作区" onClick={onCollapse}><PanelLeftClose size={16}/></IconButton></>}</div></header>
+    <div className="workspace-content">
+      <nav className="side-nav" aria-label="工作台导航">{pages.map(({ id, label, icon: Icon }) => <button key={id} type="button" className={`nav-button ${page === id ? 'active' : ''}`} onClick={() => go(id)}><Icon size={17}/><span>{label}</span></button>)}</nav>
+      <main className="business">
+        <div className="page-title"><div><span className="section-label">内容管理</span><h1>{editor ? (editor.id ? '编辑' : '新建') + (page === 'exhibitions' ? '展会' : '文章') : pages.find(item => item.id === page)?.label}</h1></div>
+          {editor ? <IconButton title="返回列表" onClick={() => setEditor(null)}><X size={18}/></IconButton> : page === 'images' ? <button className="button primary" onClick={upload} disabled={busy}><Upload size={16}/>添加图片</button> : <button className="button primary" onClick={() => setEditor(page === 'exhibitions' ? blankExhibition() : blankArticle())}><Plus size={16}/>{page === 'exhibitions' ? '新建展会' : '新建文章'}</button>}
+        </div>
+        {message && <div className="message" role="status">{message}<IconButton title="关闭提示" onClick={() => setMessage('')}><X size={14}/></IconButton></div>}
+        {editor && page === 'exhibitions' && <form className="editor" onSubmit={save}>
+          <label>展会名称<input required maxLength={200} value={editor.name} onChange={e => setEditor({ ...editor, name: e.target.value })}/></label>
+          {fields.map(([key, label]) => <label key={key}>{label}{['scope','highlights'].includes(key) ? <textarea rows={3} value={editor.details[key] || ''} onChange={e => setEditor({ ...editor, details: { ...editor.details, [key]: e.target.value } })}/> : <input value={editor.details[key] || ''} onChange={e => setEditor({ ...editor, details: { ...editor.details, [key]: e.target.value } })}/>}</label>)}
+          <div className="form-actions"><button type="button" className="button secondary" onClick={() => setEditor(null)}>取消</button><button className="button primary" disabled={busy}>保存展会</button></div>
+        </form>}
+        {editor && page === 'articles' && <form className="editor" onSubmit={save}>
+          <label>所属展会<select value={editor.exhibitionId} onChange={e => setEditor({ ...editor, exhibitionId: e.target.value })}><option value="">未关联</option>{exhibitions.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>
+          <label>文章标题<input required maxLength={200} value={editor.title} onChange={e => setEditor({ ...editor, title: e.target.value })}/></label>
+          <label>文章正文<textarea rows={12} value={editor.body} onChange={e => setEditor({ ...editor, body: e.target.value })}/></label>
+          <div className="field-heading"><strong>文章图片</strong><button type="button" className="text-button" onClick={upload}>添加图片</button></div>
+          {images.length ? <div className="image-grid">{images.map(image => <ImagePreview key={image.id} image={image} selected={editor.imageIds.includes(image.id)} onClick={() => setEditor({ ...editor, imageIds: editor.imageIds.includes(image.id) ? editor.imageIds.filter(id => id !== image.id) : [...editor.imageIds, image.id] })}/>)}</div> : <div className="empty compact">暂无图片</div>}
+          <p className="image-order">{editor.imageIds.map((id, index) => `${index + 1}. ${images.find(i => i.id === id)?.name || '图片'}`).join('　')}</p>
+          <div className="form-actions"><button type="button" className="button secondary" onClick={() => setEditor(null)}>取消</button><button className="button primary" disabled={busy}>保存文章</button></div>
+        </form>}
+        {!editor && page !== 'images' && <label className="search"><Search size={15}/><input placeholder={page === 'exhibitions' ? '搜索展会、城市或场馆' : '搜索文章'} value={query} onChange={event => setQuery(event.target.value)}/></label>}
+        {!editor && page === 'exhibitions' && <div className="record-list"><div className="list-heading">全部展会 <span>{shownExhibitions.length}</span></div>{shownExhibitions.length ? shownExhibitions.map(item => <button className="record" key={item.id} onClick={() => setEditor({ ...item, details: { ...item.details } })}><span className="record-icon"><BriefcaseBusiness size={17}/></span><span className="record-text"><strong>{item.name}</strong><small>{[item.details.city, item.details.venue].filter(Boolean).join(' · ') || '展会资料'}</small></span><ChevronRight size={16}/></button>) : <div className="empty">暂无展会</div>}</div>}
+        {!editor && page === 'articles' && <div className="record-list"><div className="list-heading">全部文章 <span>{shownArticles.length}</span></div>{shownArticles.length ? shownArticles.map(item => <button className="record" key={item.id} onClick={() => setEditor({ id: item.id, title: item.title, body: item.body, exhibitionId: item.exhibition_id || '', imageIds: item.imageIds })}><span className="record-icon article-icon"><FileText size={17}/></span><span className="record-text"><strong>{item.title}</strong><small>{exhibitions.find(e => e.id === item.exhibition_id)?.name || '未关联展会'} · 草稿</small></span><ChevronRight size={16}/></button>) : <div className="empty">暂无文章</div>}</div>}
+        {!editor && page === 'images' && <><div className="list-heading">全部图片 <span>{images.length}</span></div>{images.length ? <div className="image-grid">{images.map(image => <ImagePreview key={image.id} image={image}/>)}</div> : <div className="empty">暂无图片</div>}</>}
+      </main>
+    </div>
+  </section>;
+}
+
+function Browser({ mode, onWorkspaceOnly, onBrowserOnly, onSplit }) {
+  const [state, setState] = useState({ tabs: [], active: null });
+  const [address, setAddress] = useState('');
+  const [focused, setFocused] = useState(false);
+  const [error, setError] = useState('');
+  const viewport = useRef(null);
+  const active = state.tabs.find(tab => tab.id === state.active);
+  useEffect(() => { const unsubscribe = api.onBrowserState(setState); api.browserState().then(setState).catch(e => setError(e.message)); return unsubscribe; }, []);
+  useEffect(() => { if (!focused) setAddress(active?.url || ''); }, [active?.url, focused]);
+  useLayoutEffect(() => {
+    const element = viewport.current;
+    if (!element) return;
+    let frame = 0;
+    const update = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(() => { const r = element.getBoundingClientRect(); void api.browserBounds({ x: r.x, y: r.y, width: r.width, height: r.height }); }); };
+    const observer = new ResizeObserver(update); observer.observe(element); window.addEventListener('resize', update); update();
+    return () => { cancelAnimationFrame(frame); observer.disconnect(); window.removeEventListener('resize', update); void api.browserBounds({ x: 0, y: 0, width: 0, height: 0 }); };
+  }, [mode]);
+  const command = (action, value) => api.browser(action, value).catch(e => setError(e.message || '操作未完成'));
+  return <section className={`browser ${window.studio.platform === 'win32' ? 'windows' : ''}`}>
+    <div className="tab-strip"><div className="tabs">{state.tabs.map(tab => <div className={`tab ${tab.id === state.active ? 'active' : ''}`} key={tab.id}><button type="button" className="tab-label" onClick={() => command('activate', tab.id)}><Globe2 size={14}/><span>{tab.title}</span></button><IconButton title="关闭标签页" onClick={() => command('close', tab.id)}><X size={14}/></IconButton></div>)}</div><IconButton title="新建标签页" onClick={() => command('new')}><Plus size={17}/></IconButton><span className="drag-area"/><IconButton title={mode === 'split' ? '展开浏览器' : '恢复双栏'} onClick={mode === 'split' ? onBrowserOnly : onSplit}>{mode === 'split' ? <Maximize2 size={15}/> : <LayoutPanelLeft size={16}/>}</IconButton>{mode === 'split' && <IconButton title="收起浏览器" onClick={onWorkspaceOnly}><PanelRightClose size={16}/></IconButton>}</div>
+    <div className="browser-tools"><IconButton title="后退" disabled={!active?.back} onClick={() => command('back')}><ArrowLeft size={17}/></IconButton><IconButton title="前进" disabled={!active?.forward} onClick={() => command('forward')}><ArrowRight size={17}/></IconButton><IconButton title="刷新" onClick={() => command('reload')}><RefreshCw size={16}/></IconButton><form className="address" onSubmit={event => { event.preventDefault(); void command('navigate', address); event.currentTarget.querySelector('input')?.blur(); }}><Search size={15}/><input value={address} placeholder="搜索或输入网址" onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} onChange={event => setAddress(event.target.value)}/></form><IconButton title="主页" onClick={() => command('home')}><Globe2 size={17}/></IconButton></div>
+    {error && <div className="browser-error" role="alert">{error}<IconButton title="关闭" onClick={() => setError('')}><X size={14}/></IconButton></div>}
+    <div ref={viewport} className="browser-viewport"/>
+  </section>;
+}
+function App() {
+  const [mode, setMode] = useState('split');
+  const [width, setWidth] = useState(480);
+  const shell = useRef(null);
+  const drag = useRef(null);
+  function startDrag(event) { event.currentTarget.setPointerCapture(event.pointerId); drag.current = event.pointerId; }
+  function moveDrag(event) { if (drag.current !== event.pointerId || !shell.current) return; const r = shell.current.getBoundingClientRect(); setWidth(Math.max(330, Math.min(r.width - 420, event.clientX - r.left))); }
+  function endDrag() { drag.current = null; }
+  return <div className="app" ref={shell}>
+    {mode !== 'browser' && <div className="workspace-wrap" style={{ width: mode === 'workspace' ? '100%' : `min(${width}px, calc(100% - 420px))` }}><Workspace onFull={() => setMode('workspace')} onCollapse={() => setMode('browser')} showSplit={mode === 'split'}/>{mode === 'workspace' && <button className="restore-workspace" title="恢复双栏" aria-label="恢复双栏" onClick={() => setMode('split')}><LayoutPanelLeft size={17}/></button>}</div>}
+    {mode === 'split' && <div className="splitter" role="separator" aria-label="调整区域宽度" aria-orientation="vertical" tabIndex={0} onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag} onKeyDown={event => { if (event.key === 'ArrowLeft') setWidth(w => Math.max(330, w - 20)); if (event.key === 'ArrowRight') setWidth(w => Math.min(shell.current.clientWidth - 420, w + 20)); }}><span/></div>}
+    {mode !== 'workspace' && <Browser mode={mode} onWorkspaceOnly={() => setMode('workspace')} onBrowserOnly={() => setMode('browser')} onSplit={() => setMode('split')}/>}
+  </div>;
+}
+
+createRoot(document.getElementById('root')).render(<App/>);

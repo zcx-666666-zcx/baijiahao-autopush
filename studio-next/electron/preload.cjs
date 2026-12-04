@@ -1,0 +1,11 @@
+'use strict';
+const { contextBridge, ipcRenderer } = require('electron');
+contextBridge.exposeInMainWorld('studio', Object.freeze({
+  platform: process.platform,
+  data: (action, payload) => ipcRenderer.invoke('studio:database', action, payload),
+  addImages: () => ipcRenderer.invoke('studio:add-images'),
+  browser: (action, value) => ipcRenderer.invoke('browser:command', action, value),
+  browserBounds: bounds => ipcRenderer.invoke('browser:bounds', bounds),
+  browserState: () => ipcRenderer.invoke('browser:state'),
+  onBrowserState: callback => { const listener = (_event, state) => callback(state); ipcRenderer.on('browser:changed', listener); return () => ipcRenderer.removeListener('browser:changed', listener); }
+}));
