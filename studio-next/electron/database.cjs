@@ -136,7 +136,13 @@ const operations = {
       const digest = createHash('sha256').update(bytes).digest('hex');
       const destination = path.join(imageDirectory, digest + extension);
       try { fs.writeFileSync(destination, bytes, { flag: 'wx', mode: 0o600 }); }
-      catch (error) { if (error.code !== 'EEXIST') throw error; }
+      catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+        const existing = fs.readFileSync(destination);
+        if (existing.length !== bytes.length || createHash('sha256').update(existing).digest('hex') !== digest) {
+          throw new Error('本地已有图片文件损坏，请恢复备份后重试');
+        }
+      }
       const image = { id: randomUUID(), name: path.basename(file).slice(0, 255), size: bytes.length, created_at: timestamp() };
       db.prepare('INSERT INTO images VALUES(?,?,?,?,?,?)').run(image.id, image.name, digest, extension, image.size, image.created_at);
       return image;
