@@ -145,13 +145,19 @@ async function preparePublicationText(articleId) {
       if (titles.length !== 1 || !body || !visible(frame) || body.contentEditable !== 'true') return {error:'未识别到编辑器，请确认已登录并等待页面加载'};
       const title = titles[0];
       if (title.innerText.trim() || body.innerText.trim() || body.querySelector('img,video,iframe,table')) return {error:'编辑器已有内容，请打开空白图文页'};
-      const normalize = text => text.replace(/\\r/g, '').replace(/\\u00a0/g, ' ').split('\\n').map(part => part.trim()).filter(Boolean).join('\\n');
+      const normalize = text => text.replace(/\\r/g, '').replace(/\\u00a0/g, ' ').trim();
+      const paragraphs = value.body.split(/\\n\\s*\\n/).map(part => part.trim()).filter(Boolean);
+      if (paragraphs.length !== 4) return {error:'正文段落已变化，请重新核对'};
       title.focus();
       if (!document.execCommand('insertText', false, value.title) || normalize(title.innerText) !== normalize(value.title)) return {error:'标题填写未能确认，请检查页面'};
       body.focus();
       const inner = frame.contentDocument;
-      if (!inner.execCommand('insertText', false, value.body)) return {error:'标题已填写，正文未能确认，请检查页面'};
-      if (normalize(body.innerText) !== normalize(value.body)) return {error:'标题和正文已填写，但正文核对失败，请检查页面'};
+      for (let index = 0; index < paragraphs.length; index++) {
+        if (index && !inner.execCommand('insertParagraph', false)) return {error:'正文分段未能完成，请检查百家号草稿'};
+        if (!inner.execCommand('insertText', false, paragraphs[index])) return {error:'正文填写未能完成，请检查百家号草稿'};
+      }
+      const blocks = [...body.children].filter(element => normalize(element.innerText || ''));
+      if (blocks.length !== 4 || blocks.some((element, index) => !['P','DIV'].includes(element.tagName) || normalize(element.innerText) !== normalize(paragraphs[index]))) return {error:'正文已填写，但四段结构核对失败，请检查百家号草稿'};
       return {ok:true};
     })()`;
     const result = await web.executeJavaScript(script, true);
