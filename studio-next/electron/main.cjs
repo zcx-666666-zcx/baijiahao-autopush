@@ -117,6 +117,51 @@ async function browserCommand(action, value) {
   layout(); notify(); return true;
 }
 function trusted(event) { return event.sender === mainWindow.webContents && event.senderFrame === mainWindow.webContents.mainFrame; }
+function isBaijiahaoEditor(url) {
+  try {
+    const parsed = new URL(url);
+    return parsed.origin === 'https://baijiahao.baidu.com' && parsed.pathname === '/builder/rc/edit' && parsed.searchParams.get('type') === 'news';
+  } catch { return false; }
+}
+let preparingText = false;
+async function preparePublicationText(articleId) {
+  if (preparingText) throw new Error('正在填写文章，请稍候');
+  const tab = tabs.get(currentTab);
+  const web = tab?.view.webContents;
+  if (!web || web.isDestroyed() || !isBaijiahaoEditor(web.getURL())) throw new Error('请先在右侧打开百家号图文编辑页并登录');
+  preparingText = true;
+  try {
+    const data = await db('publicationText', articleId);
+    if (tabs.get(currentTab) !== tab || web.isDestroyed() || !isBaijiahaoEditor(web.getURL())) throw new Error('页面已切换，请重新打开编辑页');
+    const script = `(() => {
+      const value = ${JSON.stringify(data).replace(/</g, '\\u003c')};
+      const url = new URL(location.href);
+      if (url.origin !== 'https://baijiahao.baidu.com' || url.pathname !== '/builder/rc/edit' || url.searchParams.get('type') !== 'news') return {error:'页面已切换'};
+      const visible = element => !!element && element.getClientRects().length > 0;
+      if ([...document.querySelectorAll('[role="dialog"]')].some(visible)) return {error:'请先处理编辑页弹窗'};
+      const titles = [...document.querySelectorAll('[contenteditable="true"]')].filter(visible);
+      const frame = document.querySelector('iframe#ueditor_0');
+      const body = frame?.contentDocument?.body;
+      if (titles.length !== 1 || !body || !visible(frame) || body.contentEditable !== 'true') return {error:'未识别到编辑器，请确认已登录并等待页面加载'};
+      const title = titles[0];
+      if (title.innerText.trim() || body.innerText.trim() || body.querySelector('img,video,iframe,table')) return {error:'编辑器已有内容，请打开空白图文页'};
+      const normalize = text => text.replace(/\\r/g, '').replace(/\\u00a0/g, ' ').split('\\n').map(part => part.trim()).filter(Boolean).join('\\n');
+      title.focus();
+      if (!document.execCommand('insertText', false, value.title) || normalize(title.innerText) !== normalize(value.title)) return {error:'标题填写未能确认，请检查页面'};
+      body.focus();
+      const inner = frame.contentDocument;
+      if (!inner.execCommand('insertText', false, value.body)) return {error:'标题已填写，正文未能确认，请检查页面'};
+      if (normalize(body.innerText) !== normalize(value.body)) return {error:'标题和正文已填写，但正文核对失败，请检查页面'};
+      return {ok:true};
+    })()`;
+    const result = await web.executeJavaScript(script, true);
+    if (tabs.get(currentTab) !== tab || web.isDestroyed() || !isBaijiahaoEditor(web.getURL())) throw new Error('填写期间页面已切换，请检查百家号草稿');
+    if (!result?.ok) throw new Error(result?.error || '填写结果无法确认，请检查百家号草稿');
+    return { ok: true };
+  } catch (error) {
+    throw new Error(error.message || '填写未完成，请检查百家号草稿');
+  } finally { preparingText = false; }
+}
 
 app.whenReady().then(async () => {
   database = new Worker(path.join(__dirname, 'database.cjs'), { workerData: { directory: path.join(app.getPath('userData'), 'workspace') } });
@@ -150,6 +195,10 @@ app.whenReady().then(async () => {
     const result = await dialog.showOpenDialog(mainWindow, { properties: ['openDirectory'] });
     if (result.canceled || !result.filePaths[0]) return null;
     return db('importCollection', result.filePaths[0]);
+  });
+  ipcMain.handle('studio:prepare-text', (event, articleId) => {
+    if (!trusted(event) || typeof articleId !== 'string' || articleId.length > 128) throw new Error('操作不可用');
+    return preparePublicationText(articleId);
   });
   const generation = createGeneration({ directory: path.join(app.getPath('userData'), 'workspace'), safeStorage });
   ipcMain.handle('studio:model', (event, action, payload) => {

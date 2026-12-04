@@ -185,6 +185,12 @@ const operations = {
     if (attempts.some(attempt => attempt.state === 'confirmed')) warnings.push('该文章已有发布成功记录，请勿重复发布');
     return { id: item.id, title: item.title, paragraphs: paragraphs.length, images: item.imageIds.length, warnings, attempts };
   },
+  publicationText(id) {
+    const preview = operations.publicationPreview(id);
+    if (preview.warnings.length) throw new Error(preview.warnings.join('；'));
+    const item = db.prepare('SELECT title,body FROM articles WHERE id=?').get(id);
+    return { title: item.title, body: item.body };
+  },
   beginPublication(input) {
     if (!input || typeof input.articleId !== 'string' || typeof input.accountId !== 'string' || !/^[a-f0-9]{64}$/.test(input.accountId)) throw new Error('发布账号无法确认');
     return transaction(() => {
