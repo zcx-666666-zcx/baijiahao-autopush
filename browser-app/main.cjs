@@ -114,7 +114,12 @@ app.whenReady().then(async () => {
   bookmarksCache = store.listBookmarks();
   session.fromPartition('persist:exhibition-browser').setPermissionRequestHandler((_c, _p, callback) => callback(false));
   win = new BrowserWindow({ width: 1360, height: 880, minWidth: 720, minHeight: 520, title: '内容浏览器',
+    autoHideMenuBar: true,
+    ...(process.platform === 'win32' ? { titleBarStyle: 'hidden', titleBarOverlay: {
+      color: '#e4edf0', symbolColor: '#344e55', height: 48,
+    } } : {}),
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false } });
+  win.setMenuBarVisibility(false);
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', event => event.preventDefault());
   ipcMain.handle('browser:state', event => event.sender === win.webContents ? state() : null);

@@ -6,6 +6,7 @@ const address = byId('address');
 const panel = byId('panel');
 const panelContent = byId('panel-content');
 const toast = byId('toast');
+if (window.browser?.platform === 'win32') document.documentElement.classList.add('windows');
 let browserState = { tabs: [], activeId: null, bookmarks: [], history: [] };
 let panelName = null;
 let toastTimer;
@@ -69,7 +70,7 @@ function updateControls() {
   const starred = Boolean(tab?.url && browserState.bookmarks.some(item => item.url === tab.url));
   const star = byId('star'); star.classList.toggle('active', starred); star.disabled = !tab || isNewTab(tab.url);
   star.title = starred ? '取消收藏' : '收藏此页'; star.setAttribute('aria-label', star.title);
-  document.title = tab?.title ? `${tab.title} - 浏览器` : '浏览器';
+  document.title = tab?.title ? `${tab.title} - 展会云` : '展会云';
 }
 function openPanel(name) {
   if (name === panelName) name = null;
