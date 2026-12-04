@@ -102,8 +102,6 @@ const operations = {
       const destination = path.join(imageDirectory, digest + extension);
       try { fs.writeFileSync(destination, bytes, { flag: 'wx', mode: 0o600 }); }
       catch (error) { if (error.code !== 'EEXIST') throw error; }
-      const existing = db.prepare('SELECT id,name,size,created_at FROM images WHERE digest=? LIMIT 1').get(digest);
-      if (existing) return clean(existing);
       const image = { id: randomUUID(), name: path.basename(file).slice(0, 255), size: bytes.length, created_at: timestamp() };
       db.prepare('INSERT INTO images VALUES(?,?,?,?,?,?)').run(image.id, image.name, digest, extension, image.size, image.created_at);
       return image;
