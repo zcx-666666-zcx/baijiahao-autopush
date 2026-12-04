@@ -33,21 +33,6 @@ function authorized(req) {
   return provided.length === expected.length && timingSafeEqual(provided, expected);
 }
 
-function browserFailure(stage, error) {
-  const message = String(error?.message || '');
-  const category = /no usable sandbox|user namespace|new namespace|operation not permitted/i.test(message) ? 'sandbox_denied'
-    : /executable doesn't exist|failed to launch.*executable|enoent/i.test(message) ? 'browser_unavailable'
-    : /eacces|permission denied/i.test(message) ? 'permission_denied'
-    : /enospc|no space left/i.test(message) ? 'storage_full'
-    : /enomem|out of memory/i.test(message) ? 'resource_exhausted'
-    : /err_name_not_resolved|err_dns/i.test(message) ? 'dns_failure'
-    : /err_connection|err_internet_disconnected|err_proxy/i.test(message) ? 'network_failure'
-    : /timeout/i.test(message) ? 'timeout'
-    : /target page.*closed|browser.*closed/i.test(message) ? 'browser_closed'
-    : 'other';
-  console.error(`BROWSER_START_FAILURE stage=${stage} category=${category}`);
-}
-
 async function requestBackend(endpoint, body) {
   const response = await fetch(`${backend}${endpoint}`, {
     method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
@@ -107,14 +92,10 @@ async function openBrowser(userId, accountId) {
   await context.route('**/*', route => allowedUrl(route.request().url()) ? route.continue() : route.abort());
   const page = context.pages()[0] || await context.newPage();
   const session = { context, page, userId: String(userId), accountId: String(accountId), sessionId: '', timer: null, closing: false };
-  const bindPage = next => {
+  context.on('page', next => {
     session.page = next;
-    next.on('close', () => {
-      if (session.page === next) session.page = context.pages().filter(candidate => !candidate.isClosed()).at(-1);
-    });
-  };
-  for (const existing of context.pages()) bindPage(existing);
-  context.on('page', bindPage);
+    next.on('close', () => { if (session.page === next) session.page = context.pages().at(-1); });
+  });
   context.on('close', () => {
     if (session.closing) return;
     if (session.timer) clearTimeout(session.timer);
@@ -199,15 +180,13 @@ async function sessionRequest(req, res, accountId, operation) {
       sessions.set(accountId, session);
       try {
         await session.page.goto(publishUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
-      } catch (error) {
-        browserFailure('navigate', error);
+      } catch {
         await closeLoginSession(accountId, session, 'login_required');
         return respond(res, 503, { error: 'browser page did not open' });
       }
       touchSession(session);
       return respond(res, 200, { started: true, session_id: session.sessionId });
     } catch (error) {
-      browserFailure('launch', error);
       const opened = sessions.get(accountId);
       if (opened) await closeLoginSession(accountId, opened, 'login_required');
       else {
@@ -224,24 +203,9 @@ async function sessionRequest(req, res, accountId, operation) {
   const requestUser = req.method === 'POST' ? data.user_id : new URL(req.url, 'http://worker').searchParams.get('user_id');
   const requestSession = req.method === 'POST' ? data.session_id : new URL(req.url, 'http://worker').searchParams.get('session_id');
   if (session.userId !== String(requestUser) || session.sessionId !== String(requestSession)) return respond(res, 403, { error: 'forbidden' });
+  touchSession(session);
   if (operation === 'screenshot' && req.method === 'GET') {
-    let bytes;
-    const targetPage = session.page;
-    try {
-      if (!targetPage || targetPage.isClosed()) throw new Error('page closed');
-      bytes = await targetPage.screenshot({ type: 'jpeg', quality: 65 });
-    } catch (error) {
-      const message = String(error?.message || '');
-      const replacement = session.page && session.page !== targetPage && !session.page.isClosed();
-      const ended = !replacement && (!targetPage || targetPage.isClosed() || /page closed|target page.*closed|browser.*closed|crashed/i.test(message));
-      console.error(`BROWSER_SCREENSHOT_FAILURE category=${ended ? 'session_ended' : /timeout/i.test(message) ? 'timeout' : 'other'}`);
-      if (ended) {
-        const closed = await closeLoginSession(accountId, session, 'login_required');
-        return respond(res, closed ? 410 : 503, { error: closed ? 'browser session ended' : 'browser session close failed' });
-      }
-      return respond(res, 503, { error: 'screenshot unavailable' });
-    }
-    touchSession(session);
+    const bytes = await session.page.screenshot({ type: 'jpeg', quality: 65 });
     res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
     return res.end(bytes);
   }
@@ -258,7 +222,6 @@ async function sessionRequest(req, res, accountId, operation) {
     else if (action === 'text' && typeof data.text === 'string' && data.text.length <= 512) await session.page.keyboard.insertText(data.text);
     else if (action === 'key' && ['Enter', 'Backspace', 'Delete', 'Tab', 'Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(data.key)) await session.page.keyboard.press(data.key);
     else return respond(res, 400, { error: 'invalid action' });
-    touchSession(session);
     return respond(res, 200, { ok: true });
   }
   if (operation === 'finish' && req.method === 'POST') {

@@ -105,8 +105,8 @@ def generate_article(input: dict[str, Any], model: dict[str, Any] | None = None)
     """Generate an editable draft; do not save credentials or publish it.
 
     Input fields: topic (required), facts (required), style (optional).
-    Model fields: base_url, api_key, model. A user-specific credential and
-    model are required; configured base URLs are an exact-match allowlist.
+    Model fields: base_url, api_key, model; missing values use administrator
+    environment settings. Configured base URLs are an exact-match allowlist.
     """
     if not isinstance(input, dict) or (model is not None and not isinstance(model, dict)):
         raise GenerationError("生成参数格式不正确")
@@ -115,8 +115,8 @@ def generate_article(input: dict[str, Any], model: dict[str, Any] | None = None)
     facts = _text(input.get("facts"), "参考资料", 30000, required=True)
     style = _text(input.get("style"), "写作风格", 1000)
     endpoint = _endpoint(model)
-    model_name = _text(model.get("model"), "模型名称", 200, required=True)
-    key = _text(model.get("api_key"), "模型密钥", 4096, required=True)
+    model_name = _text(model.get("model") or os.environ.get("OPENAI_MODEL", ""), "模型名称", 200, required=True)
+    key = _text(model.get("api_key") or os.environ.get("OPENAI_API_KEY", ""), "模型密钥", 4096, required=True)
     if "\n" in key or "\r" in key:
         raise GenerationError("模型密钥格式不正确")
     user_data = json.dumps({"主题": topic, "参考资料": facts, "风格偏好": style}, ensure_ascii=False)
