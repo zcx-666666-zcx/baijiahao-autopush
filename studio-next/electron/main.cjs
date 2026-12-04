@@ -6,6 +6,8 @@ const { randomUUID } = require('node:crypto');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { createGeneration } = require('./generation.cjs');
+const { autoUpdater } = require('electron-updater');
+const { createUpdater } = require('./updater.cjs');
 
 const home = pathToFileURL(path.join(__dirname, 'newtab.html')).href;
 const tabs = new Map();
@@ -138,6 +140,11 @@ app.whenReady().then(async () => {
   ipcMain.handle('studio:model', (event, action, payload) => {
     if (!trusted(event) || !['settings', 'save', 'generate'].includes(action)) throw new Error('操作不可用');
     return generation[action](payload);
+  });
+  const updates = createUpdater({ app, autoUpdater, publish: value => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('studio:update-state', value); } });
+  ipcMain.handle('studio:update', (event, action) => {
+    if (!trusted(event) || !['state', 'check', 'download', 'install'].includes(action)) throw new Error('操作不可用');
+    return updates[action]();
   });
   ipcMain.handle('browser:command', (event, action, value) => { if (!trusted(event)) throw new Error('操作不可用'); return browserCommand(action, value); });
   ipcMain.handle('browser:library', (event, action, value) => {

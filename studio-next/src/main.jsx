@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Bookmark, BriefcaseBusiness, Check, ChevronRight, Clock3, FileText, Globe2, Image as ImageIcon, LayoutPanelLeft, LayoutPanelTop, Maximize2, PanelLeftClose, PanelRightClose, Plus, RefreshCw, Search, Settings2, Sparkles, Star, Trash2, Upload, X } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Bookmark, BriefcaseBusiness, Check, ChevronRight, Clock3, Download, FileText, Globe2, Image as ImageIcon, LayoutPanelLeft, LayoutPanelTop, Maximize2, PanelLeftClose, PanelRightClose, Plus, RefreshCw, Search, Settings2, Sparkles, Star, Trash2, Upload, X } from 'lucide-react';
 import './style.css';
 
 const api = window.studio;
@@ -9,6 +9,7 @@ const pages = [
   { id: 'articles', label: '我的文章', icon: FileText },
   { id: 'images', label: '图片素材', icon: ImageIcon },
   { id: 'model', label: '模型设置', icon: Settings2 },
+  { id: 'updates', label: '版本更新', icon: Download },
 ];
 const fields = [
   ['city', '城市'], ['venue', '场馆'], ['address', '详细地址'], ['start', '开始日期'], ['end', '结束日期'],
@@ -46,11 +47,14 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, showSplit }) {
   const [model, setModel] = useState({ configured: false, model: '', key: '' });
   const [generation, setGeneration] = useState(null);
   const [publication, setPublication] = useState(null);
+  const [update, setUpdate] = useState({ phase: 'idle', version: '', message: '' });
+  const [updateBusy, setUpdateBusy] = useState(false);
   const reload = useCallback(async () => {
     const [e, a, i] = await Promise.all([api.data('listExhibitions'), api.data('listArticles'), api.data('listImages')]);
     setExhibitions(e); setArticles(a); setImages(i);
   }, []);
   useEffect(() => { reload().catch(error => setMessage(error.message)); api.model('settings').then(value => setModel({ ...value, key: '' })).catch(error => setMessage(error.message)); }, [reload]);
+  useEffect(() => { const unsubscribe = api.onUpdateState(setUpdate); api.update('state').then(setUpdate).catch(error => setMessage(error.message)); return unsubscribe; }, []);
   const perform = async action => {
     if (busy) return;
     setBusy(true); setMessage('');
@@ -70,7 +74,15 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, showSplit }) {
     const result = await api.importCollection();
     if (result) setMessage(`已导入 ${result.exhibitions} 场展会、${result.articles} 篇文章，跳过 ${result.skipped} 篇；${result.errors.length} 项未能导入${result.errors.length ? `：${result.errors.slice(0, 3).map(item => `${item.file}（${item.message}）`).join('；')}` : ''}`);
   });
-  const go = id => { setPage(id); setEditor(null); setGeneration(null); setPublication(null); setQuery(''); setMessage(''); };
+  const go = id => { if ((editor || generation) && !window.confirm('当前内容尚未保存，确定离开吗？')) return; setPage(id); setEditor(null); setGeneration(null); setPublication(null); setQuery(''); setMessage(''); };
+  const updateAction = async action => {
+    if (updateBusy) return;
+    if (action === 'install' && !window.confirm('应用将退出并安装更新，请确认已保存所有内容。')) return;
+    setUpdateBusy(true); setMessage('');
+    try { const value = await api.update(action); if (value) setUpdate(value); }
+    catch (error) { setMessage(error.message || '更新未完成'); }
+    finally { setUpdateBusy(false); }
+  };
   const inspectPublication = id => void perform(async () => { setPublication(await api.data('publicationPreview', id)); });
   const term = query.trim().toLocaleLowerCase();
   const shownExhibitions = exhibitions.filter(item => `${item.name} ${item.details.city || ''} ${item.details.venue || ''}`.toLocaleLowerCase().includes(term));
@@ -81,7 +93,7 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, showSplit }) {
       <nav className="side-nav" aria-label="工作台导航">{pages.map(({ id, label, icon: Icon }) => <button key={id} type="button" className={`nav-button ${page === id ? 'active' : ''}`} onClick={() => go(id)}><Icon size={17}/><span>{label}</span></button>)}</nav>
       <main className="business">
         <div className="page-title"><div><span className="section-label">内容管理</span><h1>{publication ? '发布准备' : generation ? '生成文章' : editor ? (editor.id ? '编辑' : '新建') + (page === 'exhibitions' ? '展会' : '文章') : pages.find(item => item.id === page)?.label}</h1></div>
-          {publication ? <IconButton title="返回列表" onClick={() => setPublication(null)}><X size={18}/></IconButton> : generation ? <IconButton title="返回列表" onClick={() => setGeneration(null)}><X size={18}/></IconButton> : editor ? <IconButton title="返回列表" onClick={() => setEditor(null)}><X size={18}/></IconButton> : page === 'images' ? <button className="button primary" onClick={upload} disabled={busy}><Upload size={16}/>添加图片</button> : page === 'model' ? null : <div className="heading-buttons">{page === 'articles' && <button className="button secondary" onClick={() => setGeneration({ exhibitionId: '', notes: '' })}><Sparkles size={16}/>生成</button>}<button className="button primary" onClick={() => setEditor(page === 'exhibitions' ? blankExhibition() : blankArticle())}><Plus size={16}/>{page === 'exhibitions' ? '新建展会' : '新建文章'}</button></div>}
+          {publication ? <IconButton title="返回列表" onClick={() => setPublication(null)}><X size={18}/></IconButton> : generation ? <IconButton title="返回列表" onClick={() => setGeneration(null)}><X size={18}/></IconButton> : editor ? <IconButton title="返回列表" onClick={() => setEditor(null)}><X size={18}/></IconButton> : page === 'images' ? <button className="button primary" onClick={upload} disabled={busy}><Upload size={16}/>添加图片</button> : ['model', 'updates'].includes(page) ? null : <div className="heading-buttons">{page === 'articles' && <button className="button secondary" onClick={() => setGeneration({ exhibitionId: '', notes: '' })}><Sparkles size={16}/>生成</button>}<button className="button primary" onClick={() => setEditor(page === 'exhibitions' ? blankExhibition() : blankArticle())}><Plus size={16}/>{page === 'exhibitions' ? '新建展会' : '新建文章'}</button></div>}
         </div>
         {message && <div className="message" role="status">{message}<IconButton title="关闭提示" onClick={() => setMessage('')}><X size={14}/></IconButton></div>}
         {editor && page === 'exhibitions' && <form className="editor" onSubmit={save}>
@@ -110,6 +122,7 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, showSplit }) {
         {!editor && !generation && !publication && page === 'articles' && <div className="record-list"><div className="list-heading">全部文章 <span>{shownArticles.length}</span></div>{shownArticles.length ? shownArticles.map(item => <div className="article-row" key={item.id}><button className="record" onClick={() => setEditor({ id: item.id, title: item.title, body: item.body, exhibitionId: item.exhibition_id || '', imageIds: item.imageIds })}><span className="record-icon article-icon"><FileText size={17}/></span><span className="record-text"><strong>{item.title}</strong><small>{exhibitions.find(e => e.id === item.exhibition_id)?.name || '未关联展会'} · 草稿</small></span></button><button type="button" className="text-button" disabled={busy} onClick={() => inspectPublication(item.id)}>发布准备</button></div>) : <div className="empty">暂无文章</div>}</div>}
         {!editor && page === 'images' && <><div className="list-heading">全部图片 <span>{images.length}</span></div>{images.length ? <div className="image-grid">{images.map(image => <ImagePreview key={image.id} image={image}/>)}</div> : <div className="empty">暂无图片</div>}</>}
         {page === 'model' && <form className="editor" onSubmit={event => { event.preventDefault(); void perform(async () => { const settings = await api.model('save', { model: model.model.trim(), key: model.key }); setModel({ ...settings, key: '' }); setMessage('模型设置已保存'); }); }}><label>OpenAI 模型名称<input required value={model.model} placeholder="填写模型名称" onChange={event => setModel({ ...model, model: event.target.value })}/></label><label>API 密钥<input type="password" autoComplete="off" value={model.key} placeholder={model.configured ? '已保存，留空保持不变' : '填写 API 密钥'} onChange={event => setModel({ ...model, key: event.target.value })}/></label><p className="model-note">密钥使用系统加密保存在这台电脑。</p><div className="form-actions"><button className="button primary" disabled={busy}>保存设置</button></div></form>}
+        {page === 'updates' && <div className="update-page"><div className="update-line"><span>当前版本</span><strong>{update.version || '加载中'}</strong></div>{update.latest && <div className="update-line"><span>最新版本</span><strong>{update.latest}</strong></div>}<p className="model-note" role="status">{({ idle: '检查更新以获取最新版本。', checking: '正在检查更新…', current: '已是最新版本。', available: '发现新版本。', downloading: `正在下载 ${update.progress || 0}%`, downloaded: '更新已下载，可以安装。', error: update.message })[update.phase]}</p><div className="form-actions">{update.phase === 'available' ? <button className="button primary" disabled={updateBusy} onClick={() => updateAction('download')}>下载更新</button> : update.phase === 'downloaded' ? <button className="button primary" disabled={updateBusy} onClick={() => updateAction('install')}>安装并重启</button> : <button className="button primary" disabled={updateBusy || ['checking', 'downloading'].includes(update.phase)} onClick={() => updateAction('check')}>检查更新</button>}</div></div>}
       </main>
     </div>
   </section>;

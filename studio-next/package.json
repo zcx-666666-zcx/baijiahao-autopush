@@ -7,9 +7,12 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "vite build",
-    "start": "electron ."
+    "start": "electron .",
+    "package:win": "npm run build && electron-builder --win nsis --config electron-builder.config.cjs --publish never",
+    "package:mac": "npm run build && electron-builder --mac dmg zip --config electron-builder.config.cjs --publish never"
   },
   "dependencies": {
+    "electron-updater": "^6.8.11",
     "lucide-react": "^0.468.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
@@ -18,6 +21,7 @@
   "devDependencies": {
     "@vitejs/plugin-react": "^4.3.4",
     "electron": "^36.4.0",
+    "electron-builder": "^26.18.0",
     "vite": "^6.1.0"
   }
 }
