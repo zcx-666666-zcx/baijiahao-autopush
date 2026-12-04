@@ -138,7 +138,13 @@ const operations = {
     });
     return exhibition(db.prepare('SELECT * FROM exhibitions WHERE id=?').get(id));
   },
-  listArticles() { return db.prepare('SELECT * FROM articles ORDER BY updated_at DESC').all().map(article); },
+  listArticles() { return db.prepare('SELECT id,exhibition_id,title,state,created_at,updated_at FROM articles ORDER BY updated_at DESC').all().map(clean); },
+  getArticle(id) {
+    if (typeof id !== 'string' || id.length > 128) throw new Error('文章不存在');
+    const row = db.prepare('SELECT * FROM articles WHERE id=?').get(id);
+    if (!row) throw new Error('文章不存在');
+    return article(row);
+  },
   saveArticle(input) {
     const title = text(input.title, 200, true), body = text(input.body, 100000);
     const exhibitionId = input.exhibitionId || null;

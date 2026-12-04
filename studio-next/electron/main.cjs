@@ -371,7 +371,7 @@ app.whenReady().then(async () => {
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('will-navigate', event => event.preventDefault());
   ipcMain.handle('studio:database', (event, action, payload) => {
-    if (!trusted(event) || !['listExhibitions', 'saveExhibition', 'listArticles', 'saveArticle', 'listImages', 'publicationPreview'].includes(action)) throw new Error('操作不可用');
+    if (!trusted(event) || !['listExhibitions', 'saveExhibition', 'listArticles', 'getArticle', 'saveArticle', 'listImages', 'publicationPreview'].includes(action)) throw new Error('操作不可用');
     return db(action, payload);
   });
   ipcMain.handle('studio:add-images', async event => {
