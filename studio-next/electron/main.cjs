@@ -171,8 +171,45 @@ async function currentBaijiahaoIdentity() {
 }
 let preparingText = false;
 let selectingImage = false;
+let preparation = null;
+let preparationBusy = false;
+async function verifyPreparation(articleId) {
+  const current = preparation;
+  if (!current || current.articleId !== articleId) throw new Error('请先开始该文章的发布准备');
+  if (tabs.get(currentTab) !== current.tab || current.web.isDestroyed()) throw new Error('请切回开始准备时的百家号标签页');
+  const identity = await readBaijiahaoIdentity(current.web);
+  if (preparation !== current || tabs.get(currentTab) !== current.tab || identity !== current.accountId) throw new Error('百家号账号或页面已变化，请结束准备后重新核对');
+  return current;
+}
+async function startPreparation(articleId) {
+  if (preparation || preparationBusy) throw new Error('已有发布准备，请先结束');
+  preparationBusy = true;
+  let attempt;
+  try {
+    const tab = tabs.get(currentTab), web = tab?.view.webContents;
+    const accountId = await readBaijiahaoIdentity(web);
+    if (tabs.get(currentTab) !== tab) throw new Error('页面已切换，请重试');
+    attempt = await db('beginPublication', { articleId, accountId });
+    if (tabs.get(currentTab) !== tab || await readBaijiahaoIdentity(web) !== accountId) throw new Error('百家号账号或页面已变化，请重试');
+    preparation = { id: attempt.id, articleId, accountId, tab, web };
+    return { articleId, suffix: accountId.slice(-8) };
+  } catch (error) {
+    if (attempt) {
+      try { await db('finishPublication', { id: attempt.id, state: 'cancelled' }); }
+      catch { throw new Error('准备中断，记录未能关闭；请重启应用后核对'); }
+    }
+    throw error;
+  } finally { preparationBusy = false; }
+}
+async function cancelPreparation() {
+  if (preparationBusy || preparingText || selectingImage) throw new Error('正在处理文章，请稍候');
+  if (!preparation) return true;
+  preparationBusy = true;
+  try { const result = await db('finishPublication', { id: preparation.id, state: 'cancelled' }); preparation = null; return result; }
+  finally { preparationBusy = false; }
+}
 async function selectPublicationImage(articleId, index, kind) {
-  if (selectingImage || preparingText) throw new Error('正在处理文章，请稍候');
+  if (selectingImage || preparingText || preparationBusy) throw new Error('正在处理文章，请稍候');
   if (!['body', 'cover'].includes(kind) || (kind === 'cover' && index === 1)) throw new Error('封面只能使用现场图');
   const tab = tabs.get(currentTab);
   const web = tab?.view.webContents;
@@ -180,9 +217,11 @@ async function selectPublicationImage(articleId, index, kind) {
   selectingImage = true;
   let attached = false;
   try {
-    const image = await db('publicationImage', { id: articleId, index });
+    const current = await verifyPreparation(articleId);
+    const image = (await db('getPreparation', { id: current.id, accountId: current.accountId })).images[index];
+    if (!image) throw new Error('文章图片不存在');
     if (kind === 'cover' && image.size > 5 * 1024 * 1024) throw new Error('百家号封面图片不能超过 5 MB');
-    if (tabs.get(currentTab) !== tab || web.isDestroyed() || !isBaijiahaoEditor(web.getURL())) throw new Error('页面已切换，请重新选择图片');
+    await verifyPreparation(articleId);
     if (web.debugger.isAttached()) throw new Error('当前页面正在调试，请关闭调试器后重试');
     web.debugger.attach('1.3');
     attached = true;
@@ -206,7 +245,9 @@ async function selectPublicationImage(articleId, index, kind) {
       returnByValue: true
     });
     if (checked.exceptionDetails || checked.result?.value !== true) throw new Error('请在可见的本地图片弹窗中完成当前操作后重试');
-    if (tabs.get(currentTab) !== tab || web.isDestroyed() || !isBaijiahaoEditor(web.getURL())) throw new Error('编辑页已切换');
+    await verifyPreparation(articleId);
+    await db('touchPreparation', { id: current.id, accountId: current.accountId });
+    await verifyPreparation(articleId);
     await web.debugger.sendCommand('DOM.setFileInputFiles', { nodeId: result.nodeIds[0], files: [image.path] });
     if (tabs.get(currentTab) !== tab || web.isDestroyed() || !isBaijiahaoEditor(web.getURL())) throw new Error('图片选择期间页面已切换，请检查上传窗口');
     return { ok: true };
@@ -216,14 +257,16 @@ async function selectPublicationImage(articleId, index, kind) {
   }
 }
 async function preparePublicationText(articleId) {
-  if (preparingText || selectingImage) throw new Error('正在处理文章，请稍候');
+  if (preparingText || selectingImage || preparationBusy) throw new Error('正在处理文章，请稍候');
   const tab = tabs.get(currentTab);
   const web = tab?.view.webContents;
   if (!web || web.isDestroyed() || !isBaijiahaoEditor(web.getURL())) throw new Error('请先在右侧打开百家号图文编辑页并登录');
   preparingText = true;
   try {
-    const data = await db('publicationText', articleId);
-    if (tabs.get(currentTab) !== tab || web.isDestroyed() || !isBaijiahaoEditor(web.getURL())) throw new Error('页面已切换，请重新打开编辑页');
+    const current = await verifyPreparation(articleId);
+    const { title, body } = (await db('getPreparation', { id: current.id, accountId: current.accountId })).article;
+    const data = { title, body };
+    await verifyPreparation(articleId);
     const script = `(() => {
       const value = ${JSON.stringify(data).replace(/</g, '\\u003c')};
       const url = new URL(location.href);
@@ -251,6 +294,8 @@ async function preparePublicationText(articleId) {
       if (blocks.length !== 4 || blocks.some((element, index) => !['P','DIV'].includes(element.tagName) || normalize(element.innerText) !== normalize(paragraphs[index]))) return {error:'正文已填写，但四段结构核对失败，请检查百家号草稿'};
       return {ok:true};
     })()`;
+    await db('touchPreparation', { id: current.id, accountId: current.accountId });
+    await verifyPreparation(articleId);
     const result = await web.executeJavaScript(script, true);
     if (tabs.get(currentTab) !== tab || web.isDestroyed() || !isBaijiahaoEditor(web.getURL())) throw new Error('填写期间页面已切换，请检查百家号草稿');
     if (!result?.ok) throw new Error(result?.error || '填写结果无法确认，请检查百家号草稿');
@@ -304,6 +349,15 @@ app.whenReady().then(async () => {
   ipcMain.handle('studio:publication-account', event => {
     if (!trusted(event)) throw new Error('操作不可用');
     return currentBaijiahaoIdentity();
+  });
+  ipcMain.handle('studio:publication-prepare', (event, action, articleId) => {
+    if (!trusted(event) || !['start', 'cancel', 'state'].includes(action)) throw new Error('操作不可用');
+    if (action === 'state') return preparation ? { articleId: preparation.articleId, suffix: preparation.accountId.slice(-8) } : null;
+    if (action === 'start') {
+      if (typeof articleId !== 'string' || articleId.length > 128) throw new Error('操作不可用');
+      return startPreparation(articleId);
+    }
+    return cancelPreparation();
   });
   ipcMain.handle('studio:select-publication-image', (event, articleId, index, kind) => {
     if (!trusted(event) || typeof articleId !== 'string' || articleId.length > 128 || !Number.isInteger(index) || index < 0 || index > 3 || !['body', 'cover'].includes(kind)) throw new Error('操作不可用');

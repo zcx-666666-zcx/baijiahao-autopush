@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('studio', Object.freeze({
   importCollection: () => ipcRenderer.invoke('studio:import'),
   prepareText: id => ipcRenderer.invoke('studio:prepare-text', id),
   publicationAccount: () => ipcRenderer.invoke('studio:publication-account'),
+  publicationPrepare: (action, id) => ipcRenderer.invoke('studio:publication-prepare', action, id),
   selectPublicationImage: (id, index, kind) => ipcRenderer.invoke('studio:select-publication-image', id, index, kind),
   model: (action, payload) => ipcRenderer.invoke('studio:model', action, payload),
   update: action => ipcRenderer.invoke('studio:update', action),

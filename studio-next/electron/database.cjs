@@ -56,6 +56,9 @@ db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=50
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL, evidence TEXT
   );
   CREATE INDEX IF NOT EXISTS publication_article ON publication_attempts(article_id, state);
+  CREATE TABLE IF NOT EXISTS publication_touches (
+    attempt_id TEXT PRIMARY KEY REFERENCES publication_attempts(id), touched_at TEXT NOT NULL
+  );
 `);
 
 const timestamp = () => new Date().toISOString();
@@ -89,7 +92,7 @@ const operations = {
   recoverPublications() {
     return transaction(() => {
       const now = timestamp();
-      const uncertain = db.prepare("UPDATE publication_attempts SET state='unknown',updated_at=? WHERE state='submitting'").run(now).changes;
+      const uncertain = db.prepare("UPDATE publication_attempts SET state='unknown',updated_at=? WHERE state='submitting' OR (state='preparing' AND EXISTS (SELECT 1 FROM publication_touches WHERE attempt_id=publication_attempts.id))").run(now).changes;
       const cancelled = db.prepare("UPDATE publication_attempts SET state='cancelled',updated_at=? WHERE state='preparing'").run(now).changes;
       return { uncertain, cancelled };
     });
@@ -247,6 +250,32 @@ const operations = {
       return { id, article: value, images, fingerprint };
     });
   },
+  getPreparation(input) {
+    const attempt = db.prepare('SELECT * FROM publication_attempts WHERE id=?').get(input.id);
+    if (!attempt || attempt.state !== 'preparing' || attempt.account_id !== input.accountId) throw new Error('发布准备已失效');
+    const row = db.prepare('SELECT * FROM articles WHERE id=?').get(attempt.article_id);
+    if (!row) throw new Error('文章不存在');
+    const value = article(row);
+    const images = value.imageIds.map(id => {
+      const image = db.prepare('SELECT id,digest,extension,size FROM images WHERE id=?').get(id);
+      if (!image) throw new Error('文章图片不存在');
+      const target = path.join(imageDirectory, image.digest + image.extension);
+      const bytes = fs.readFileSync(target);
+      if (bytes.length !== image.size || createHash('sha256').update(bytes).digest('hex') !== image.digest) throw new Error('文章图片已损坏');
+      return { path: target, size: image.size, digest: image.digest };
+    });
+    const fingerprint = createHash('sha256').update(JSON.stringify([value.title, value.body, images.map(image => image.digest)])).digest('hex');
+    if (fingerprint !== attempt.fingerprint || images.length !== 4) throw new Error('文章内容已变化，请重新准备');
+    return { article: value, images };
+  },
+  touchPreparation(input) {
+    return transaction(() => {
+      const item = db.prepare('SELECT state,account_id FROM publication_attempts WHERE id=?').get(input.id);
+      if (!item || item.state !== 'preparing' || item.account_id !== input.accountId) throw new Error('发布准备已失效');
+      db.prepare('INSERT INTO publication_touches VALUES(?,?) ON CONFLICT(attempt_id) DO NOTHING').run(input.id, timestamp());
+      return true;
+    });
+  },
   markSubmitting(input) {
     return transaction(() => {
       const item = db.prepare('SELECT * FROM publication_attempts WHERE id=?').get(input.id);
@@ -272,11 +301,13 @@ const operations = {
       const item = db.prepare('SELECT * FROM publication_attempts WHERE id=?').get(input.id);
       if (!item) throw new Error('发布记录不存在');
       if (input.state === 'cancelled' && item.state === 'preparing') {
-        db.prepare("UPDATE publication_attempts SET state='cancelled',updated_at=? WHERE id=?").run(timestamp(), item.id);
+        const touched = db.prepare('SELECT 1 FROM publication_touches WHERE attempt_id=?').get(item.id);
+        db.prepare('UPDATE publication_attempts SET state=?,updated_at=? WHERE id=?').run(touched ? 'unknown' : 'cancelled', timestamp(), item.id);
+        return { state: touched ? 'unknown' : 'cancelled' };
       } else if (input.state === 'unknown' && item.state === 'submitting') {
         db.prepare("UPDATE publication_attempts SET state='unknown',updated_at=? WHERE id=?").run(timestamp(), item.id);
       } else throw new Error('发布状态转换无效');
-      return true;
+      return { state: input.state };
     });
   },
   importCollection(source) {
