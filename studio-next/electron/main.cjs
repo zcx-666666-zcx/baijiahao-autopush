@@ -172,6 +172,19 @@ async function selectPublicationImage(articleId, index) {
     if (!isBaijiahaoEditor(document.root.documentURL || '')) throw new Error('编辑页已切换');
     const result = await web.debugger.sendCommand('DOM.querySelectorAll', { nodeId: document.root.nodeId, selector: '[role="dialog"] input[type="file"][name="media"][accept="image/*"]' });
     if (result.nodeIds.length !== 1) throw new Error('请先打开百家号的本地图片上传弹窗');
+    const resolved = await web.debugger.sendCommand('DOM.resolveNode', { nodeId: result.nodeIds[0] });
+    if (!resolved.object?.objectId) throw new Error('无法确认上传控件');
+    const checked = await web.debugger.sendCommand('Runtime.callFunctionOn', {
+      objectId: resolved.object.objectId,
+      functionDeclaration: `function () {
+        const dialog = this.closest('[role="dialog"]');
+        const panel = this.closest('[role="tabpanel"]');
+        const active = panel && panel.classList.contains('cheetah-tabs-tabpane-active');
+        return Boolean(this.isConnected && dialog && dialog.getClientRects().length && active && panel.getClientRects().length && !this.disabled && this.files && this.files.length === 0);
+      }`,
+      returnByValue: true
+    });
+    if (checked.exceptionDetails || checked.result?.value !== true) throw new Error('请在可见的本地图片弹窗中完成当前操作后重试');
     if (tabs.get(currentTab) !== tab || web.isDestroyed() || !isBaijiahaoEditor(web.getURL())) throw new Error('编辑页已切换');
     await web.debugger.sendCommand('DOM.setFileInputFiles', { nodeId: result.nodeIds[0], files: [image.path] });
     if (tabs.get(currentTab) !== tab || web.isDestroyed() || !isBaijiahaoEditor(web.getURL())) throw new Error('图片选择期间页面已切换，请检查上传窗口');
