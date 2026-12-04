@@ -179,6 +179,7 @@ async function currentBaijiahaoIdentity() {
 }
 let preparingText = false;
 let selectingImage = false;
+let openingImage = false;
 let preparation = null;
 let preparationBusy = false;
 async function verifyPreparation(articleId) {
@@ -212,14 +213,74 @@ async function startPreparation(articleId) {
   } finally { preparationBusy = false; }
 }
 async function cancelPreparation() {
-  if (preparationBusy || preparingText || selectingImage) throw new Error('正在处理文章，请稍候');
+  if (preparationBusy || preparingText || selectingImage || openingImage) throw new Error('正在处理文章，请稍候');
   if (!preparation) return true;
   preparationBusy = true;
   try { const result = await db('finishPublication', { id: preparation.id, state: 'cancelled' }); preparation = null; return result; }
   finally { preparationBusy = false; }
 }
+async function openBodyImageDialog(articleId, index) {
+  if (preparationBusy || preparingText || selectingImage || openingImage) throw new Error('正在处理文章，请稍候');
+  if (!Number.isInteger(index) || index < 0 || index > 3) throw new Error('图片位置无效');
+  openingImage = true;
+  try {
+    const current = await verifyPreparation(articleId);
+    const { article } = await db('getPreparation', { id: current.id, accountId: current.accountId });
+    await verifyPreparation(articleId);
+    const expected = { title: article.title, paragraphs: article.body.split(/\n\s*\n/).map(value => value.trim()).filter(Boolean), index };
+    const source = `(() => {
+      const expected = ${JSON.stringify(expected).replace(/</g, '\\u003c')};
+      const url = new URL(location.href);
+      if (url.origin !== 'https://baijiahao.baidu.com' || url.pathname !== '/builder/rc/edit' || url.searchParams.get('type') !== 'news') return {error:'页面已切换'};
+      const visible = element => !!element && element.getClientRects().length > 0;
+      if ([...document.querySelectorAll('[role="dialog"]')].some(visible)) return {error:'请先关闭编辑页弹窗'};
+      const titles = [...document.querySelectorAll('[contenteditable="true"]')].filter(visible);
+      const frame = document.querySelector('iframe#ueditor_0');
+      const inner = frame?.contentDocument, body = inner?.body;
+      if (titles.length !== 1 || !body || !visible(frame) || body.contentEditable !== 'true') return {error:'未识别到正文编辑器'};
+      const normalize = value => value.replace(/\\r/g, '').replace(/\\u00a0/g, ' ').trim();
+      const blocks = [...body.children].filter(element => normalize(element.innerText || ''));
+      if (normalize(titles[0].innerText) !== normalize(expected.title) || expected.paragraphs.length !== 4 || blocks.length !== 4 || blocks.some((element, i) => !['P','DIV'].includes(element.tagName) || normalize(element.innerText) !== normalize(expected.paragraphs[i]))) return {error:'标题或正文与本地不一致，请先核对'};
+      const images = [...body.querySelectorAll('img')];
+      if (images.length !== expected.index) return {error:'正文图片数量与选择的顺序不一致，请先核对'};
+      const after = (first, second) => Boolean(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING);
+      const placement = [[0,1],[0,1],[1,2],[2,3]];
+      for (let i = 0; i < images.length; i++) {
+        const [left, right] = placement[i];
+        if (!after(blocks[left], images[i]) || !after(images[i], blocks[right]) || (i && !after(images[i-1], images[i]))) return {error:'已有图片位置与文章顺序不一致，请先核对'};
+      }
+      let anchor = expected.index === 1 ? images[0] : blocks[expected.index < 2 ? 0 : expected.index - 1];
+      while (anchor && anchor.parentElement !== body) anchor = anchor.parentElement;
+      if (!anchor || anchor.parentElement !== body) return {error:'无法定位图片插入位置'};
+      const controls = [...document.querySelectorAll('.edui-for-insertimage .edui-button-body')].filter(visible);
+      if (controls.length !== 1) return {error:'未识别到图片工具'};
+      body.focus();
+      const range = inner.createRange(); range.setStartAfter(anchor); range.collapse(true);
+      const selection = inner.getSelection(); selection.removeAllRanges(); selection.addRange(range);
+      const rect = controls[0].getBoundingClientRect();
+      if (rect.width < 1 || rect.height < 1 || rect.left < 0 || rect.top < 0 || rect.right > innerWidth || rect.bottom > innerHeight) return {error:'请先将正文工具栏滚动到可见区域'};
+      return {x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2)};
+    })()`;
+    const target = await current.web.executeJavaScript(source, true);
+    if (target?.error) throw new Error(target.error);
+    if (!Number.isInteger(target?.x) || !Number.isInteger(target?.y)) throw new Error('无法定位图片工具');
+    await verifyPreparation(articleId);
+    current.web.sendInputEvent({ type: 'mouseDown', x: target.x, y: target.y, button: 'left', clickCount: 1 });
+    current.web.sendInputEvent({ type: 'mouseUp', x: target.x, y: target.y, button: 'left', clickCount: 1 });
+    const opened = await current.web.executeJavaScript(`new Promise(resolve => {
+      const ready = () => [...document.querySelectorAll('[role="dialog"]')].some(dialog => dialog.getClientRects().length && [...dialog.querySelectorAll('[role="tabpanel"]')].some(panel => panel.classList.contains('cheetah-tabs-tabpane-active') && panel.getClientRects().length && panel.querySelector('input[type="file"][name="media"][accept="image/*"][multiple]')));
+      if (ready()) return resolve(true);
+      const observer = new MutationObserver(() => { if (ready()) { observer.disconnect(); clearTimeout(timer); resolve(true); } });
+      observer.observe(document.documentElement, {childList:true,subtree:true,attributes:true});
+      const timer = setTimeout(() => { observer.disconnect(); resolve(false); }, 6000);
+    })`);
+    await verifyPreparation(articleId);
+    if (!opened) throw new Error('图片弹窗未能确认，请检查页面');
+    return true;
+  } finally { openingImage = false; }
+}
 async function inspectPreparedPage(articleId) {
-  if (preparationBusy || preparingText || selectingImage) throw new Error('正在处理文章，请稍候');
+  if (preparationBusy || preparingText || selectingImage || openingImage) throw new Error('正在处理文章，请稍候');
   preparationBusy = true;
   try {
     const current = await verifyPreparation(articleId);
@@ -259,7 +320,7 @@ async function inspectPreparedPage(articleId) {
   } finally { preparationBusy = false; }
 }
 async function selectPublicationImage(articleId, index, kind) {
-  if (selectingImage || preparingText || preparationBusy) throw new Error('正在处理文章，请稍候');
+  if (selectingImage || preparingText || preparationBusy || openingImage) throw new Error('正在处理文章，请稍候');
   if (!['body', 'cover'].includes(kind) || (kind === 'cover' && index === 1)) throw new Error('封面只能使用现场图');
   const tab = tabs.get(currentTab);
   const web = tab?.view.webContents;
@@ -307,7 +368,7 @@ async function selectPublicationImage(articleId, index, kind) {
   }
 }
 async function preparePublicationText(articleId) {
-  if (preparingText || selectingImage || preparationBusy) throw new Error('正在处理文章，请稍候');
+  if (preparingText || selectingImage || preparationBusy || openingImage) throw new Error('正在处理文章，请稍候');
   const tab = tabs.get(currentTab);
   const web = tab?.view.webContents;
   if (!web || web.isDestroyed() || !isBaijiahaoEditor(web.getURL())) throw new Error('请先在右侧打开百家号图文编辑页并登录');
@@ -420,6 +481,10 @@ app.whenReady().then(async () => {
   ipcMain.handle('studio:select-publication-image', (event, articleId, index, kind) => {
     if (!trusted(event) || typeof articleId !== 'string' || articleId.length > 128 || !Number.isInteger(index) || index < 0 || index > 3 || !['body', 'cover'].includes(kind)) throw new Error('操作不可用');
     return selectPublicationImage(articleId, index, kind);
+  });
+  ipcMain.handle('studio:open-body-image', (event, articleId, index) => {
+    if (!trusted(event) || typeof articleId !== 'string' || articleId.length > 128 || !Number.isInteger(index) || index < 0 || index > 3) throw new Error('操作不可用');
+    return openBodyImageDialog(articleId, index);
   });
   const generation = createGeneration({ directory: path.join(app.getPath('userData'), 'workspace'), safeStorage });
   ipcMain.handle('studio:model', (event, action, payload) => {

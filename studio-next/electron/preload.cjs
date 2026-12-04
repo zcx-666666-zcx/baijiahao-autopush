@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('studio', Object.freeze({
   publicationAccount: () => ipcRenderer.invoke('studio:publication-account'),
   publicationPrepare: (action, id) => ipcRenderer.invoke('studio:publication-prepare', action, id),
   selectPublicationImage: (id, index, kind) => ipcRenderer.invoke('studio:select-publication-image', id, index, kind),
+  openBodyImage: (id, index) => ipcRenderer.invoke('studio:open-body-image', id, index),
   model: (action, payload) => ipcRenderer.invoke('studio:model', action, payload),
   update: action => ipcRenderer.invoke('studio:update', action),
   onUpdateState: callback => { const listener = (_event, state) => callback(state); ipcRenderer.on('studio:update-state', listener); return () => ipcRenderer.removeListener('studio:update-state', listener); },
