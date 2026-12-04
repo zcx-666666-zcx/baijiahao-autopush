@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
-import { ArrowLeft, CalendarClock, Check, ChevronRight, CircleAlert, FileText, Images, LayoutDashboard, LogOut, Menu, PanelsTopLeft, Plus, RefreshCw, Settings2, Sparkles, Trash2, Upload, UserRound, X } from 'lucide-react'
+import { ArrowLeft, CalendarClock, Check, ChevronRight, CircleAlert, Eye, EyeOff, FileText, Images, LayoutDashboard, LogOut, Menu, PanelsTopLeft, Plus, RefreshCw, Settings2, Sparkles, Trash2, Upload, UserRound, X } from 'lucide-react'
 import { APIError, body, request, type Account, type Article, type Asset, type Job, type Session, type User } from './api'
 import GenerationPlans from './GenerationPlans'
 import AssetOrder from './AssetOrder'
@@ -31,6 +31,7 @@ function Auth({ onSession }: { onSession: (session: Session) => void }) {
   const [registrationEnabled, setRegistrationEnabled] = useState(false)
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   useEffect(() => {
@@ -45,17 +46,32 @@ function Auth({ onSession }: { onSession: (session: Session) => void }) {
     try { onSession(await request<Session>(`/auth/${register ? 'register' : 'login'}`, '', { method: 'POST', body: body({ username, password }) })) }
     catch (e) { setError(e instanceof Error ? e.message : '请求失败') } finally { setBusy(false) }
   }
-  return <main className="auth-page"><div className="auth-brand"><span className="brand-mark"><FileText size={22} /></span><span>百家号内容工作台</span></div><div className="auth-content auth-content-simple"><form className="auth-form" onSubmit={submit}><div className="auth-form-top"><h1>{register ? '创建账号' : '登录'}</h1><p>使用工作台账号继续。</p></div>{error && <div className="alert"><CircleAlert size={17} />{error}</div>}<label>用户名<input value={username} onChange={e => setUsername(e.target.value)} autoComplete="username" required placeholder="输入用户名" /></label><label>密码<input value={password} onChange={e => setPassword(e.target.value)} type="password" autoComplete={register ? 'new-password' : 'current-password'} required placeholder="输入密码" /></label><button className="button primary full" disabled={busy}>{busy ? '正在处理…' : register ? '创建账号' : '登录'}</button>{registrationEnabled && <div className="auth-switch">{register ? '已有账号？' : '还没有账号？'} <button type="button" className="text-button" onClick={() => { setRegister(!register); setError('') }}>{register ? '去登录' : '创建账号'}</button></div>}</form></div></main>
+  return <main className="auth-page"><div className="auth-brand"><span className="brand-mark"><FileText size={22} /></span><span>百家号内容工作台</span></div><div className="auth-content auth-content-simple"><form className="auth-form" onSubmit={submit}><div className="auth-form-top"><span className="auth-form-icon"><FileText size={21} /></span><h1>{register ? '创建账号' : '欢迎回来'}</h1><p>{register ? '创建工作台账号，开始管理内容。' : '登录工作台，继续管理你的内容。'}</p></div>{error && <div className="alert"><CircleAlert size={17} />{error}</div>}<label>用户名<input value={username} onChange={e => setUsername(e.target.value)} autoComplete="username" required placeholder="输入用户名" /></label><label htmlFor="auth-password">密码</label><div className="password-field"><input id="auth-password" value={password} onChange={e => setPassword(e.target.value)} type={showPassword ? 'text' : 'password'} autoComplete={register ? 'new-password' : 'current-password'} required placeholder="输入密码" /><button type="button" className="icon-button password-toggle" onClick={() => setShowPassword(value => !value)} aria-label={showPassword ? '隐藏密码' : '显示密码'} aria-pressed={showPassword} title={showPassword ? '隐藏密码' : '显示密码'}>{showPassword ? <EyeOff size={18} /> : <Eye size={18} />}</button></div><button className="button primary full" disabled={busy}>{busy ? '正在处理…' : register ? '创建账号' : '登录'}</button>{registrationEnabled && <div className="auth-switch">{register ? '已有账号？' : '还没有账号？'} <button type="button" className="text-button" onClick={() => { setRegister(!register); setError(''); setShowPassword(false) }}>{register ? '去登录' : '创建账号'}</button></div>}</form></div></main>
 }
+
+type DesktopSession = { restore: () => Promise<string | null>; save: (token: string) => Promise<boolean>; clear: (expected: string) => Promise<boolean> }
+const desktopSession = () => (window as Window & { desktop?: { session?: DesktopSession } }).desktop?.session
 
 export default function App() {
   const [token, setToken] = useState(() => sessionStorage.getItem('bjh_token') || '')
+  const [restoring, setRestoring] = useState(() => !!desktopSession())
+  useEffect(() => {
+    const session = desktopSession()
+    if (!session) return
+    let active = true
+    void session.restore().then(saved => {
+      if (active && saved) { sessionStorage.setItem('bjh_token', saved); setToken(saved) }
+    }).catch(() => {}).finally(() => { if (active) setRestoring(false) })
+    return () => { active = false }
+  }, [])
   const endSession = useCallback((expected: string) => {
     if (sessionStorage.getItem('bjh_token') !== expected) return
     sessionStorage.removeItem('bjh_token')
     setToken(current => current === expected ? '' : current)
+    void desktopSession()?.clear(expected).catch(() => {})
   }, [])
-  if (!token) return <Auth onSession={session => { sessionStorage.setItem('bjh_token', session.access_token); setToken(session.access_token) }} />
+  if (restoring) return <main className="auth-page auth-restoring" aria-live="polite"><span className="brand-mark"><FileText size={22} /></span><span>正在打开工作台…</span></main>
+  if (!token) return <Auth onSession={session => { sessionStorage.setItem('bjh_token', session.access_token); void desktopSession()?.save(session.access_token).catch(() => {}); setToken(session.access_token) }} />
   return <Workspace key={token} token={token} endSession={endSession} />
 }
 
@@ -143,9 +159,9 @@ function Workspace({ token, endSession }: { token: string; endSession: (expected
       {importOpen && <ImportLegacy token={token} onClose={() => setImportOpen(false)} onImported={() => { setExhibitionRefreshKey(value => value + 1); void refresh() }} />}
       {generate && <Modal title="生成文章" subtitle="选取展会或填写资料，生成后请核对。" close={() => setGenerate(false)}><form className="modal-form" onSubmit={generateArticle}>
         <label>选择展会<select value={exhibitionId} onChange={event => { const id = event.target.value; setExhibitionId(id); const selected = exhibitions.find(item => item.id === id); if (selected) setTopic(selected.name) }}><option value="">不选择，手动填写</option>{exhibitions.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-        <label>文章主题<input required={!exhibitionId} value={topic} onChange={e => setTopic(e.target.value)} placeholder={exhibitionId ? '留空使用展会名称' : '例如：展会亮点介绍'} /></label>
+        <label>文章主题<input required={!exhibitionId} maxLength={300} value={topic} onChange={e => setTopic(e.target.value)} placeholder={exhibitionId ? '留空使用展会名称' : '例如：展会亮点介绍'} /></label>
         <label>{exhibitionId ? '补充资料（选填）' : '参考资料'}<textarea required={!exhibitionId} value={facts} onChange={e => setFacts(e.target.value)} placeholder={exhibitionId ? '需要补充的事实资料' : '输入需要准确体现的信息'} rows={4} /></label>
-        <label>写作要求<input value={style} onChange={e => setStyle(e.target.value)} placeholder="例如：专业、简洁" /></label>
+        <label>写作要求<input maxLength={1000} value={style} onChange={e => setStyle(e.target.value)} placeholder="例如：专业、简洁" /></label>
         <button type="button" className="text-button settings-toggle" onClick={() => { setGenerate(false); changePage('model') }}><Settings2 size={15} />模型设置</button>
         <div className="modal-actions"><button type="button" className="button secondary" onClick={() => setGenerate(false)}>取消</button><button className="button primary" disabled={busy}><Sparkles size={16} />{busy ? '正在生成…' : '生成草稿'}</button></div>
       </form></Modal>}

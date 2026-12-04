@@ -1,6 +1,6 @@
 export type User = { id: string; username: string; is_admin: boolean }
 export type Article = { id: string; title: string; body: string; facts: string; approved: boolean; asset_ids: string[]; exhibition_id?: string | null; status: string; created_at: string; updated_at: string }
-export type Asset = { id: string; filename: string; content_type: string; size: number; created_at: string }
+export type Asset = { id: string; filename: string; content_type: string; size: number; sha256?: string; created_at: string }
 export type AccountIdentity = { kind: string; value: string; display_name: string }
 export type Account = { id: string; label: string; status: string; created_at: string; device_id: string | null; identity_verified: boolean; identity: AccountIdentity | null; identity_candidate: AccountIdentity | null; busy: boolean }
 export type Device = { id: string; name: string; created_at: string; last_seen_at: string | null; revoked: boolean }

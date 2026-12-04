@@ -106,9 +106,9 @@ export default function GenerationPlans({ token }: { token: string }) {
       <form className="modal-form" onSubmit={create}>
         {error && <div className="alert">{error}</div>}
         <label>计划名称<input required value={name} onChange={e => setName(e.target.value)} placeholder="例如：每日展会介绍" /></label>
-        <label>文章主题<input required value={topic} onChange={e => setTopic(e.target.value)} /></label>
-        <label>参考资料<textarea required rows={4} value={facts} onChange={e => setFacts(e.target.value)} placeholder="填写文章需要用到的事实和资料" /></label>
-        <label>写作要求（选填）<input value={style} onChange={e => setStyle(e.target.value)} placeholder="例如：简洁、专业" /></label>
+        <label>文章主题<input required maxLength={300} value={topic} onChange={e => setTopic(e.target.value)} /></label>
+        <label>参考资料<textarea required maxLength={30000} rows={4} value={facts} onChange={e => setFacts(e.target.value)} placeholder="填写文章需要用到的事实和资料" /></label>
+        <label>写作要求（选填）<input maxLength={1000} value={style} onChange={e => setStyle(e.target.value)} placeholder="例如：简洁、专业" /></label>
         <label>生成频率<select value={interval} onChange={e => setInterval(e.target.value)}>{Object.entries(frequencies).map(([value, label]) => <option value={value} key={value}>{label}</option>)}<option value="custom">自定义</option></select></label>
         {interval === 'custom' && <label>间隔时间（分钟）<input type="number" min="15" max="43200" required value={customInterval} onChange={e => setCustomInterval(e.target.value)} /></label>}
         <label>第一次生成时间<input type="datetime-local" required value={next} onChange={e => setNext(e.target.value)} /></label>

@@ -137,7 +137,7 @@ def public_article(item, db=None):
 
 def public_asset(item):
     return {"id": item.id, "filename": item.filename, "content_type": item.content_type,
-            "size": item.size, "created_at": iso(item.created_at)}
+            "size": item.size, "sha256": item.sha256, "created_at": iso(item.created_at)}
 
 
 def public_account(item, binding=None):
@@ -237,18 +237,18 @@ class JobInput(BaseModel):
 
 
 class GenerationInput(BaseModel):
-    topic: str = Field(default='', max_length=1000)
+    topic: str = Field(default='', max_length=300)
     facts: str = Field(default='', max_length=30000)
-    style: str = Field(default="", max_length=3000)
+    style: str = Field(default="", max_length=1000)
     model: dict = Field(default_factory=dict)
     exhibition_id: str | None = Field(default=None, max_length=128)
 
 
 class GenerationPlanInput(BaseModel):
     name: str = Field(min_length=1, max_length=100)
-    topic: str = Field(min_length=1, max_length=1000)
+    topic: str = Field(min_length=1, max_length=300)
     facts: str = Field(min_length=1, max_length=30000)
-    style: str = Field(default="", max_length=3000)
+    style: str = Field(default="", max_length=1000)
     model: str = Field(default="", max_length=200)
     interval_minutes: int = Field(ge=15, le=60 * 24 * 30)
     timezone_name: str = Field(default="Asia/Shanghai", max_length=64)
