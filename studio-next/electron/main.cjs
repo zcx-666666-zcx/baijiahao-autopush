@@ -109,10 +109,15 @@ async function addTab(address = '') {
   const id = randomUUID();
   const view = new WebContentsView({ webPreferences: { partition: 'persist:studio-sites', sandbox: true, contextIsolation: true, nodeIntegration: false } });
   const web = view.webContents;
-  tabs.set(id, { id, view });
+  const tab = { id, view, documentVersion: 0 };
+  tabs.set(id, tab);
   mainWindow.contentView.addChildView(view);
   currentTab = id;
   web.setWindowOpenHandler(({ url }) => { if (validWebUrl(url)) void addTab(url); return { action: 'deny' }; });
+  web.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    if (isMainFrame && !isInPlace) tab.documentVersion++;
+  });
+  web.on('render-process-gone', () => { tab.documentVersion++; });
   web.on('will-navigate', (event, url) => { if (url !== home && !validWebUrl(url)) event.preventDefault(); });
   web.on('will-redirect', (event, url) => { if (!validWebUrl(url)) event.preventDefault(); });
   for (const name of ['page-title-updated', 'did-start-loading', 'did-stop-loading', 'did-navigate', 'did-navigate-in-page']) web.on(name, notify);
@@ -177,8 +182,9 @@ async function verifyPreparation(articleId) {
   const current = preparation;
   if (!current || current.articleId !== articleId) throw new Error('请先开始该文章的发布准备');
   if (tabs.get(currentTab) !== current.tab || current.web.isDestroyed()) throw new Error('请切回开始准备时的百家号标签页');
+  if (current.tab.documentVersion !== current.documentVersion) throw new Error('编辑页面已刷新或跳转，请结束准备并核实草稿');
   const identity = await readBaijiahaoIdentity(current.web);
-  if (preparation !== current || tabs.get(currentTab) !== current.tab || identity !== current.accountId) throw new Error('百家号账号或页面已变化，请结束准备后重新核对');
+  if (preparation !== current || tabs.get(currentTab) !== current.tab || current.tab.documentVersion !== current.documentVersion || identity !== current.accountId) throw new Error('百家号账号或页面已变化，请结束准备后重新核对');
   return current;
 }
 async function startPreparation(articleId) {
@@ -187,11 +193,12 @@ async function startPreparation(articleId) {
   let attempt;
   try {
     const tab = tabs.get(currentTab), web = tab?.view.webContents;
+    const documentVersion = tab?.documentVersion;
     const accountId = await readBaijiahaoIdentity(web);
-    if (tabs.get(currentTab) !== tab) throw new Error('页面已切换，请重试');
+    if (tabs.get(currentTab) !== tab || tab.documentVersion !== documentVersion) throw new Error('页面已切换，请重试');
     attempt = await db('beginPublication', { articleId, accountId });
-    if (tabs.get(currentTab) !== tab || await readBaijiahaoIdentity(web) !== accountId) throw new Error('百家号账号或页面已变化，请重试');
-    preparation = { id: attempt.id, articleId, accountId, tab, web };
+    if (tabs.get(currentTab) !== tab || tab.documentVersion !== documentVersion || await readBaijiahaoIdentity(web) !== accountId || tabs.get(currentTab) !== tab || tab.documentVersion !== documentVersion) throw new Error('百家号账号或页面已变化，请重试');
+    preparation = { id: attempt.id, articleId, accountId, tab, web, documentVersion };
     return { articleId, suffix: accountId.slice(-8) };
   } catch (error) {
     if (attempt) {
@@ -289,7 +296,7 @@ async function selectPublicationImage(articleId, index, kind) {
     await db('touchPreparation', { id: current.id, accountId: current.accountId });
     await verifyPreparation(articleId);
     await web.debugger.sendCommand('DOM.setFileInputFiles', { nodeId: result.nodeIds[0], files: [image.path] });
-    if (tabs.get(currentTab) !== tab || web.isDestroyed() || !isBaijiahaoEditor(web.getURL())) throw new Error('图片选择期间页面已切换，请检查上传窗口');
+    await verifyPreparation(articleId).catch(() => { throw new Error('图片选择期间页面已变化，请检查上传窗口'); });
     return { ok: true };
   } finally {
     if (attached && !web.isDestroyed() && web.debugger.isAttached()) web.debugger.detach();
@@ -337,7 +344,7 @@ async function preparePublicationText(articleId) {
     await db('touchPreparation', { id: current.id, accountId: current.accountId });
     await verifyPreparation(articleId);
     const result = await web.executeJavaScript(script, true);
-    if (tabs.get(currentTab) !== tab || web.isDestroyed() || !isBaijiahaoEditor(web.getURL())) throw new Error('填写期间页面已切换，请检查百家号草稿');
+    await verifyPreparation(articleId).catch(() => { throw new Error('填写期间页面已变化，请检查百家号草稿'); });
     if (!result?.ok) throw new Error(result?.error || '填写结果无法确认，请检查百家号草稿');
     return { ok: true };
   } catch (error) {
