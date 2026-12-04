@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('studio', Object.freeze({
   platform: process.platform,
   data: (action, payload) => ipcRenderer.invoke('studio:database', action, payload),
+  workStatus: status => ipcRenderer.send('studio:work-status', status),
   addImages: () => ipcRenderer.invoke('studio:add-images'),
   thumbnail: id => ipcRenderer.invoke('studio:thumbnail', id),
   importCollection: () => ipcRenderer.invoke('studio:import'),

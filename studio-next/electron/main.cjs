@@ -24,6 +24,9 @@ let nextRequest = 0;
 const pending = new Map();
 let pageBounds = { x: 0, y: 0, width: 0, height: 0 };
 let browserPanelOpen = false;
+let workStatus = { unsaved: false, busy: false };
+let closePromptOpen = false;
+let allowWindowClose = false;
 const thumbnailCache = new Map();
 const thumbnailPending = new Map();
 let thumbnailActive = 0;
@@ -370,6 +373,10 @@ app.whenReady().then(async () => {
   mainWindow.setMenuBarVisibility(false);
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('will-navigate', event => event.preventDefault());
+  ipcMain.on('studio:work-status', (event, status) => {
+    if (!trusted(event) || !status || typeof status.unsaved !== 'boolean' || typeof status.busy !== 'boolean') return;
+    workStatus = { unsaved: status.unsaved, busy: status.busy };
+  });
   ipcMain.handle('studio:database', (event, action, payload) => {
     if (!trusted(event) || !['listExhibitions', 'saveExhibition', 'listArticles', 'getArticle', 'saveArticle', 'listImages', 'publicationPreview'].includes(action)) throw new Error('操作不可用');
     return db(action, payload);
@@ -439,6 +446,17 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle('browser:state', event => { if (!trusted(event)) throw new Error('操作不可用'); return snapshot(); });
   mainWindow.on('resize', layout);
+  mainWindow.on('close', event => {
+    if (allowWindowClose || (!workStatus.unsaved && !workStatus.busy)) return;
+    event.preventDefault();
+    if (closePromptOpen) return;
+    closePromptOpen = true;
+    const message = workStatus.busy ? '操作仍在进行，关闭应用可能中断操作并丢失未保存内容。' : '当前有未保存的内容，关闭后将丢失。';
+    void dialog.showMessageBox(mainWindow, { type: 'warning', title: '关闭展会云', message, buttons: ['继续使用', '关闭应用'], defaultId: 0, cancelId: 0, noLink: true })
+      .then(result => { if (result.response === 1 && mainWindow && !mainWindow.isDestroyed()) { allowWindowClose = true; mainWindow.close(); } })
+      .catch(() => {})
+      .finally(() => { closePromptOpen = false; });
+  });
   mainWindow.on('closed', () => { for (const tab of tabs.values()) tab.view.webContents.close(); tabs.clear(); void database.terminate(); });
   await mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
   await addTab();
