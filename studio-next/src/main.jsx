@@ -23,15 +23,16 @@ function IconButton({ title, children, ...props }) {
 }
 function ImagePreview({ image, selected, onClick }) {
   const [src, setSrc] = useState('');
+  const [failed, setFailed] = useState(false);
   const element = useRef(null);
   useEffect(() => {
     let alive = true;
-    const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) { observer.disconnect(); api.data('imageData', image.id).then(value => { if (alive) setSrc(value); }).catch(() => {}); } }, { rootMargin: '150px' });
+    const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) { observer.disconnect(); api.thumbnail(image.id).then(value => { if (alive) setSrc(value); }).catch(() => { if (alive) setFailed(true); }); } }, { rootMargin: '150px' });
     if (element.current) observer.observe(element.current);
     return () => { alive = false; observer.disconnect(); };
   }, [image.id]);
   return <button ref={element} type="button" className={`image-tile ${selected ? 'selected' : ''}`} onClick={onClick} title={image.name}>
-    <span className="thumbnail">{src ? <img src={src} alt="" /> : <ImageIcon size={21} />}{selected && <span className="image-selected"><Check size={13} /></span>}</span>
+    <span className="thumbnail">{src ? <img src={src} alt="" /> : failed ? <span className="thumbnail-error">无法显示</span> : <ImageIcon size={21} />}{selected && <span className="image-selected"><Check size={13} /></span>}</span>
     <span className="image-name">{image.name}</span>
   </button>;
 }

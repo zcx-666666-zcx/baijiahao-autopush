@@ -182,6 +182,14 @@ const operations = {
     if (bytes.length !== image.size || createHash('sha256').update(bytes).digest('hex') !== image.digest) throw new Error('图片文件损坏');
     return `data:image/${image.extension === '.jpg' ? 'jpeg' : image.extension.slice(1)};base64,${bytes.toString('base64')}`;
   },
+  imagePath(id) {
+    const image = db.prepare('SELECT * FROM images WHERE id=?').get(id);
+    if (!image) throw new Error('图片不存在');
+    const target = path.join(imageDirectory, image.digest + image.extension);
+    const bytes = fs.readFileSync(target);
+    if (bytes.length !== image.size || createHash('sha256').update(bytes).digest('hex') !== image.digest) throw new Error('图片文件损坏');
+    return { path: target, digest: image.digest };
+  },
   publicationPreview(id) {
     const row = db.prepare('SELECT * FROM articles WHERE id=?').get(id);
     if (!row) throw new Error('文章不存在');

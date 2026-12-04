@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, WebContentsView, ipcMain, dialog, session, safeStorage } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, dialog, session, safeStorage, nativeImage } = require('electron');
 const { Worker } = require('node:worker_threads');
 const { randomUUID } = require('node:crypto');
 const path = require('node:path');
@@ -24,6 +24,36 @@ let nextRequest = 0;
 const pending = new Map();
 let pageBounds = { x: 0, y: 0, width: 0, height: 0 };
 let browserPanelOpen = false;
+const thumbnailCache = new Map();
+const thumbnailPending = new Map();
+let thumbnailActive = 0;
+const thumbnailQueue = [];
+async function makeThumbnail(id) {
+  if (thumbnailPending.has(id)) return thumbnailPending.get(id);
+  const request = (async () => {
+    const image = await db('imagePath', id);
+    if (thumbnailCache.has(image.digest)) {
+      const cached = thumbnailCache.get(image.digest);
+      thumbnailCache.delete(image.digest); thumbnailCache.set(image.digest, cached);
+      return cached;
+    }
+    if (thumbnailActive >= 2) await new Promise(resolve => thumbnailQueue.push(resolve));
+    else thumbnailActive++;
+    try {
+      const result = await nativeImage.createThumbnailFromPath(image.path, { width: 192, height: 192 });
+      if (result.isEmpty()) throw new Error('无法显示图片缩略图');
+      const data = result.toDataURL();
+      thumbnailCache.set(image.digest, data);
+      if (thumbnailCache.size > 64) thumbnailCache.delete(thumbnailCache.keys().next().value);
+      return data;
+    } finally {
+      const next = thumbnailQueue.shift();
+      if (next) next(); else thumbnailActive--;
+    }
+  })();
+  thumbnailPending.set(id, request);
+  try { return await request; } finally { thumbnailPending.delete(id); }
+}
 app.on('second-instance', () => {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (mainWindow.isMinimized()) mainWindow.restore();
@@ -215,13 +245,17 @@ app.whenReady().then(async () => {
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('will-navigate', event => event.preventDefault());
   ipcMain.handle('studio:database', (event, action, payload) => {
-    if (!trusted(event) || !['listExhibitions', 'saveExhibition', 'listArticles', 'saveArticle', 'listImages', 'imageData', 'publicationPreview'].includes(action)) throw new Error('操作不可用');
+    if (!trusted(event) || !['listExhibitions', 'saveExhibition', 'listArticles', 'saveArticle', 'listImages', 'publicationPreview'].includes(action)) throw new Error('操作不可用');
     return db(action, payload);
   });
   ipcMain.handle('studio:add-images', async event => {
     if (!trusted(event)) throw new Error('操作不可用');
     const result = await dialog.showOpenDialog(mainWindow, { properties: ['openFile', 'multiSelections'], filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp'] }] });
     return result.canceled ? [] : db('addImages', result.filePaths);
+  });
+  ipcMain.handle('studio:thumbnail', (event, id) => {
+    if (!trusted(event) || typeof id !== 'string' || id.length > 128) throw new Error('操作不可用');
+    return makeThumbnail(id);
   });
   ipcMain.handle('studio:import', async event => {
     if (!trusted(event)) throw new Error('操作不可用');
