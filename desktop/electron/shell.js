@@ -2,6 +2,7 @@ const buttons = { workspace: document.getElementById('workspace'), account: docu
 const notice = document.getElementById('notice')
 const identify = document.getElementById('identify')
 const prepare = document.getElementById('prepare')
+const update = document.getElementById('update')
 const controls = document.getElementById('browser-controls')
 const back = document.getElementById('back')
 const forward = document.getElementById('forward')
@@ -82,6 +83,19 @@ prepare.addEventListener('click', async () => {
   } catch { notice.textContent = '准备失败，请检查账号和文章'; notice.classList.add('error') }
   finally { prepare.disabled = false; identify.disabled = false }
 })
+
+update.addEventListener('click', async () => {
+  update.disabled = true
+  notice.textContent = '正在检查更新'
+  notice.classList.remove('error')
+  try {
+    const result = await window.desktop.update()
+    notice.textContent = result.message || ''
+    notice.classList.toggle('error', !result.ok)
+  } catch { notice.textContent = '检查更新失败，请重试'; notice.classList.add('error') }
+  finally { update.disabled = false }
+})
+window.desktop.onUpdateProgress(message => { notice.textContent = message })
 
 window.desktop.onStatus(message => {
   selectPage('workspace')

@@ -53,12 +53,14 @@ if (args.includes('--build-core')) {
   try {
     const files = [
       'desktop/electron/package.json', 'desktop/electron/main.cjs',
-      'desktop/electron/workspace-policy.cjs',
+      'desktop/electron/workspace-policy.cjs', 'desktop/electron/workspace-session.cjs',
       'desktop/electron/shell.html', 'desktop/electron/shell.css', 'desktop/electron/shell.js',
       'desktop/electron/shell-preload.cjs', 'desktop/electron/workspace-preload.cjs',
       'desktop/electron/article-picker.html', 'desktop/electron/article-picker.css',
       'desktop/electron/article-picker.js', 'desktop/electron/article-preload.cjs',
       'desktop/electron/prepare-data.cjs',
+      'desktop/electron/windows-update.cjs', 'desktop/electron/windows-update-config.cjs',
+      'desktop/electron/windows-update-install.ps1',
       'embedded-browser/index.cjs', 'embedded-browser/address.cjs', 'embedded-browser/ego-transport.cjs',
       'embedded-browser/editor-transport.cjs',
       'embedded-browser/vendor/ego-browser/LICENSE',

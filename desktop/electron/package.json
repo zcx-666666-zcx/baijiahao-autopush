@@ -1,6 +1,6 @@
 {
   "name": "baijiahao-workspace",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "百家号内容工作台",
   "main": "main.cjs",

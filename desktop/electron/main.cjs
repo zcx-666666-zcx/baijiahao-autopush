@@ -4,10 +4,13 @@ const path = require('node:path');
 const fs = require('node:fs/promises');
 const { createHash } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
-const { app, BrowserWindow, WebContentsView, ipcMain, session, protocol, dialog } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, session, protocol, dialog, safeStorage } = require('electron');
 const { createBrowserCore } = require('../../embedded-browser/index.cjs');
 const { createPreparation } = require('./prepare-data.cjs');
 const { apiRequestPolicy, readLimitedBody } = require('./workspace-policy.cjs');
+const { createSessionStore, registerSessionHandlers } = require('./workspace-session.cjs');
+const { checkWindowsUpdate, downloadWindowsUpdate, launchWindowsInstaller } = require('./windows-update.cjs');
+const { publicKey: updatePublicKey } = require('./windows-update-config.cjs');
 
 const WORKSPACE = 'https://zhanhui.cloud/baijiahao/';
 const LOCAL_WORKSPACE = 'workspace://app/';
@@ -450,9 +453,52 @@ ipcMain.handle('shell:prepare', async event => {
   }
 });
 
+ipcMain.handle('shell:update', async event => {
+  if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) return { ok: false, message: '无法检查更新' };
+  if (process.platform !== 'win32' || !app.isPackaged) return { ok: false, message: '当前版本不支持自动更新' };
+  if (switching) return { ok: false, message: '请等待当前操作完成后再更新' };
+  switching = true;
+  let folder;
+  let handedOff = false;
+  try {
+    const release = await checkWindowsUpdate({ publicKey: updatePublicKey, currentVersion: app.getVersion() });
+    if (!release.configured) return { ok: false, message: '更新服务尚未开通' };
+    if (!release.available) return { ok: true, message: '已是最新版本' };
+    const result = await dialog.showMessageBox(window, { type: 'question', title: '发现新版本',
+      message: `发现新版本 ${release.version}`, detail: '更新完成后应用将重新启动，请先保存正在编辑的内容。',
+      buttons: ['暂不更新', '更新并重启'], defaultId: 0, cancelId: 0, noLink: true });
+    if (result.response !== 1) return { ok: true, message: '已取消更新' };
+    window.webContents.send('shell:update-progress', '正在下载更新，请稍候');
+    folder = await fs.mkdtemp(path.join(app.getPath('temp'), 'baijiahao-update-'));
+    const archive = path.join(folder, 'update.zip');
+    await downloadWindowsUpdate(release, archive);
+    const installDir = path.dirname(process.execPath);
+    const parent = path.dirname(installDir);
+    const workspaceDir = path.basename(parent).toLowerCase() === 'versions' ? path.dirname(parent) : parent;
+    await launchWindowsInstaller({ archive, release, workspace: workspaceDir });
+    handedOff = true;
+    app.quit();
+    return { ok: true, message: '正在安装更新' };
+  } catch (error) {
+    const message = typeof error?.message === 'string' && /^(更新|无法|拒绝)/.test(error.message) ? error.message : '更新失败，请检查网络后重试';
+    return { ok: false, message };
+  } finally {
+    if (folder && !handedOff) await fs.rm(folder, { recursive: true, force: true }).catch(() => {});
+    switching = false;
+  }
+});
+
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', () => { if (window) { if (window.isMinimized()) window.restore(); window.focus(); } });
-  app.whenReady().then(createWindow);
+  app.whenReady().then(() => {
+    registerSessionHandlers({
+      ipcMain,
+      store: createSessionStore({ directory: app.getPath('userData'), safeStorage }),
+      isWorkspace: event => Boolean(workspace && event.sender === workspace.webContents &&
+        event.senderFrame === workspace.webContents.mainFrame && workspaceUrl(event.senderFrame.url)),
+    });
+    createWindow();
+  });
   app.on('window-all-closed', () => app.quit());
 }
