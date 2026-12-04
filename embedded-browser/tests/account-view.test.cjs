@@ -23,6 +23,7 @@ class FakeContents extends EventEmitter {
   setWindowOpenHandler(handler) { this.openHandler = handler; }
   isDestroyed() { return this.destroyed; }
   isLoading() { return false; }
+  getURL() { return this.url || ''; }
   async loadURL(url) { this.url = url; }
   close() { this.destroyed = true; this.emit('destroyed'); }
 }
@@ -71,12 +72,26 @@ test('login popups require a trusted URL and disappear when the account is hidde
   const account = { userId: 'user-a', accountId: 'local' };
   await core.openAccount(account);
   const contents = window.views[0].webContents;
-  assert.equal(contents.openHandler({ url: 'https://evil.example/' }).action, 'deny');
+  assert.equal(contents.openHandler({ url: 'https://example.org/' }).action, 'deny');
+  assert.equal(contents.url, 'https://example.org/');
   assert.equal(contents.openHandler({ url: 'http://passport.baidu.com/' }).action, 'deny');
   assert.equal(contents.openHandler({ url: 'https://passport.baidu.com/' }).action, 'allow');
   const popup = new FakePopup(contents.session);
   contents.emit('did-create-window', popup);
   await core.openAccount(account, { visible: false });
   assert.equal(popup.destroyed, true);
+  core.closeAccount();
+});
+
+test('the visible browser navigates to a web address without changing sessions', async () => {
+  const window = createWindow();
+  const core = createBrowserCore({ window, bounds: { x: 0, y: 0, width: 800, height: 600 } });
+  await core.openAccount({ userId: 'user-a', accountId: 'local' });
+  const contents = window.views[0].webContents;
+  const currentSession = contents.session;
+  await core.navigate('example.com');
+  assert.equal(contents.url, 'https://example.com/');
+  assert.equal(contents.session, currentSession);
+  await assert.rejects(core.navigate('file:///etc/passwd'));
   core.closeAccount();
 });

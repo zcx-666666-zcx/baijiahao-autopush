@@ -6,6 +6,8 @@ const controls = document.getElementById('browser-controls')
 const back = document.getElementById('back')
 const forward = document.getElementById('forward')
 const reload = document.getElementById('reload')
+const address = document.getElementById('address')
+const addressForm = document.getElementById('address-form')
 let associationAvailable = false
 
 function selectPage(name) {
@@ -16,7 +18,7 @@ function selectPage(name) {
   controls.hidden = name !== 'account'
   identify.hidden = name !== 'account' || !associationAvailable
   prepare.hidden = true
-  notice.textContent = name === 'account' ? '请登录要使用的百家号' : '自动发布暂未开放'
+  notice.textContent = ''
   notice.classList.remove('error')
 }
 
@@ -26,6 +28,17 @@ reload.addEventListener('click', () => void window.desktop.navigate('reload'))
 window.desktop.onNavigation(state => {
   back.disabled = !state.canGoBack
   forward.disabled = !state.canGoForward
+  if (document.activeElement !== address) address.value = state.url || ''
+  reload.title = state.loading ? '正在加载，点击刷新' : '刷新'
+})
+address.addEventListener('blur', () => { if (!address.value.trim()) address.value = '' })
+addressForm.addEventListener('submit', async event => {
+  event.preventDefault()
+  try {
+    const result = await window.desktop.openAddress(address.value)
+    if (!result.ok) { notice.textContent = result.message; notice.classList.add('error') }
+    else { notice.textContent = ''; notice.classList.remove('error'); address.blur() }
+  } catch { notice.textContent = '无法打开页面'; notice.classList.add('error') }
 })
 window.desktop.onPage(selectPage)
 window.desktop.onAssociation(enabled => {

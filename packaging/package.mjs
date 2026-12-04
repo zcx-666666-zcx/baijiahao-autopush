@@ -59,7 +59,7 @@ if (args.includes('--build-core')) {
       'desktop/electron/article-picker.html', 'desktop/electron/article-picker.css',
       'desktop/electron/article-picker.js', 'desktop/electron/article-preload.cjs',
       'desktop/electron/prepare-data.cjs',
-      'embedded-browser/index.cjs', 'embedded-browser/ego-transport.cjs',
+      'embedded-browser/index.cjs', 'embedded-browser/address.cjs', 'embedded-browser/ego-transport.cjs',
       'embedded-browser/editor-transport.cjs',
       'embedded-browser/vendor/ego-browser/LICENSE',
       'local-agent/agent.mjs', 'local-agent/desktop-client.mjs', 'local-agent/prepare.mjs', 'local-agent/identity.js', 'local-agent/bridge.js',

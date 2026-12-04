@@ -5,6 +5,7 @@ const path = require('node:path');
 const { app, WebContentsView, session } = require('electron');
 const { createEgoTransport } = require('./ego-transport.cjs');
 const { createEditorTransport } = require('./editor-transport.cjs');
+const { parseAddress, webUrl } = require('./address.cjs');
 
 // The homepage redirects signed-out users to HTTP; use its HTTPS entry directly.
 const START_URL = 'https://baijiahao.baidu.com/pcui/register/index';
@@ -35,7 +36,7 @@ function protectContents(contents, options = {}) {
   for (const name of ['will-navigate', 'will-redirect']) {
     contents.on(name, (event, url, _inPlace, isMainFrame) => {
       const mainFrame = event.isMainFrame ?? isMainFrame;
-      if (mainFrame !== false && !allowedNavigation(event.url || url)) event.preventDefault();
+      if (mainFrame !== false && !(options.allowWeb ? webUrl(event.url || url) : allowedNavigation(event.url || url))) event.preventDefault();
     });
   }
 }
@@ -95,9 +96,9 @@ function createBrowserCore({ window, bounds, onNavigationStateChange = () => {} 
 
   function getNavigationState() {
     const contents = active?.view.webContents;
-    if (!contents || contents.isDestroyed()) return { canGoBack: false, canGoForward: false, loading: false };
+    if (!contents || contents.isDestroyed()) return { canGoBack: false, canGoForward: false, loading: false, url: '' };
     return { canGoBack: contents.navigationHistory.canGoBack(),
-      canGoForward: contents.navigationHistory.canGoForward(), loading: contents.isLoading() };
+      canGoForward: contents.navigationHistory.canGoForward(), loading: contents.isLoading(), url: contents.getURL() };
   }
 
   function notifyNavigation() {
@@ -116,9 +117,14 @@ function createBrowserCore({ window, bounds, onNavigationStateChange = () => {} 
   }
 
   function protectAccountContents(contents, owner = contents) {
-    protectContents(contents, { openHandler: ({ url }) => {
-      if (busy || !active || active.view.webContents !== owner || !active.visible ||
-          !isLoginPopup(url) || popups.size >= 3) return { action: 'deny' };
+    protectContents(contents, { allowWeb: true, openHandler: ({ url }) => {
+      if (busy || !active || active.view.webContents !== owner || !active.visible) return { action: 'deny' };
+      if (!isLoginPopup(url)) {
+        const destination = webUrl(url);
+        if (destination) owner.loadURL(destination).catch(() => {});
+        return { action: 'deny' };
+      }
+      if (popups.size >= 3) return { action: 'deny' };
       return { action: 'allow', overrideBrowserWindowOptions: {
         parent: window, width: 760, height: 700, autoHideMenuBar: true,
         webPreferences: { session: contents.session, sandbox: true, contextIsolation: true,
@@ -238,6 +244,13 @@ function createBrowserCore({ window, bounds, onNavigationStateChange = () => {} 
     assertIdle();
     const contents = active?.view.webContents;
     if (contents && !contents.isDestroyed()) contents.reload();
+  }
+
+  async function navigate(input) {
+    assertIdle();
+    const contents = active?.view.webContents;
+    if (!contents || contents.isDestroyed()) throw new Error('请先打开浏览器');
+    await contents.loadURL(parseAddress(input));
   }
 
   async function readIdentityInternal(account, includeFullId) {
@@ -443,7 +456,7 @@ function createBrowserCore({ window, bounds, onNavigationStateChange = () => {} 
 
   return { openAccount, hideAccount, showAccount, closeAccount, setBounds, getActiveAccount,
     goBack, goForward, reload, getNavigationState, readIdentity, readIdentityWithFullId,
-    withAccountSpace, withAutomaticAccountSpace };
+    withAccountSpace, withAutomaticAccountSpace, navigate };
 }
 
 module.exports = { createBrowserCore, accountSession, protectContents };

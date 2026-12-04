@@ -257,12 +257,14 @@ async function showPage(name) {
     if (name === 'workspace') { showWorkspace(); return { ok: true }; }
     const { userId } = await workspaceAccess();
     const identity = { userId, accountId: 'local' };
-    await browser.openAccount(identity, { visible: false });
+    // Show the embedded browser while it loads so a slow site does not look like
+    // the application is frozen on the workspace screen.
+    workspace.setVisible(false);
+    visible = 'account';
+    await browser.openAccount(identity, { visible: true });
     const confirmed = await workspaceAccess();
     if (identity.userId !== confirmed.userId) throw new Error('工作台登录已变化，请重新打开');
     browser.showAccount();
-    workspace.setVisible(false);
-    visible = 'account';
     identityAssociationAvailable = await associationCapability(confirmed);
     await sameWorkspace(confirmed);
     window.webContents.send('shell:page', 'account');
@@ -297,6 +299,17 @@ ipcMain.handle('shell:navigate', (event, action) => {
   if (action === 'back') browser.goBack();
   if (action === 'forward') browser.goForward();
   if (action === 'reload') browser.reload();
+});
+
+ipcMain.handle('shell:open-address', async (event, value) => {
+  if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame ||
+      visible !== 'account' || switching || typeof value !== 'string') return { ok: false, message: '请先打开百家号页面' };
+  try {
+    await browser.navigate(value);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, message: error?.message || '无法打开页面' };
+  }
 });
 
 ipcMain.handle('workspace:pair', async (event, token) => {
