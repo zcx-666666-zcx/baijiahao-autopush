@@ -2,7 +2,7 @@
 
 const { app, BrowserWindow, WebContentsView, ipcMain, dialog, session, safeStorage, nativeImage } = require('electron');
 const { Worker } = require('node:worker_threads');
-const { randomUUID } = require('node:crypto');
+const { randomUUID, createHash } = require('node:crypto');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { createGeneration } = require('./generation.cjs');
@@ -153,6 +153,22 @@ function isBaijiahaoEditor(url) {
     return parsed.origin === 'https://baijiahao.baidu.com' && parsed.pathname === '/builder/rc/edit' && parsed.searchParams.get('type') === 'news';
   } catch { return false; }
 }
+async function readBaijiahaoIdentity(web) {
+  if (!web || web.isDestroyed() || !isBaijiahaoEditor(web.getURL())) throw new Error('请先打开百家号图文编辑页');
+  const value = await web.executeJavaScript(`(() => {
+    const url = new URL(location.href);
+    if (url.origin !== 'https://baijiahao.baidu.com' || url.pathname !== '/builder/rc/edit' || url.searchParams.get('type') !== 'news') return null;
+    return typeof window.user_id === 'string' && /^[a-zA-Z0-9_-]{16,128}$/.test(window.user_id) ? window.user_id : null;
+  })()`);
+  if (!value || web.isDestroyed() || !isBaijiahaoEditor(web.getURL())) throw new Error('无法识别百家号账号，请确认已登录');
+  return createHash('sha256').update('baijiahao-account-v1\0').update(value).digest('hex');
+}
+async function currentBaijiahaoIdentity() {
+  const tab = tabs.get(currentTab), web = tab?.view.webContents;
+  const digest = await readBaijiahaoIdentity(web);
+  if (tabs.get(currentTab) !== tab) throw new Error('页面已切换，请重新识别账号');
+  return { suffix: digest.slice(-8) };
+}
 let preparingText = false;
 let selectingImage = false;
 async function selectPublicationImage(articleId, index, kind) {
@@ -284,6 +300,10 @@ app.whenReady().then(async () => {
   ipcMain.handle('studio:prepare-text', (event, articleId) => {
     if (!trusted(event) || typeof articleId !== 'string' || articleId.length > 128) throw new Error('操作不可用');
     return preparePublicationText(articleId);
+  });
+  ipcMain.handle('studio:publication-account', event => {
+    if (!trusted(event)) throw new Error('操作不可用');
+    return currentBaijiahaoIdentity();
   });
   ipcMain.handle('studio:select-publication-image', (event, articleId, index, kind) => {
     if (!trusted(event) || typeof articleId !== 'string' || articleId.length > 128 || !Number.isInteger(index) || index < 0 || index > 3 || !['body', 'cover'].includes(kind)) throw new Error('操作不可用');
