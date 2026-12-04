@@ -72,7 +72,7 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, showSplit }) {
   const upload = () => void perform(async () => { await api.addImages(); });
   const importCollection = () => void perform(async () => {
     const result = await api.importCollection();
-    if (result) setMessage(`已导入 ${result.exhibitions} 场展会、${result.articles} 篇文章，跳过 ${result.skipped} 篇；${result.errors.length} 项未能导入${result.errors.length ? `：${result.errors.slice(0, 3).map(item => `${item.file}（${item.message}）`).join('；')}` : ''}`);
+    if (result) setMessage(`已导入 ${result.exhibitions} 场展会、${result.articles} 篇文章，关联 ${result.linkedImages} 张展会图片，跳过 ${result.skipped} 篇；${result.errors.length} 项未能导入${result.errors.length ? `：${result.errors.slice(0, 3).map(item => `${item.file}（${item.message}）`).join('；')}` : ''}`);
   });
   const go = id => { if ((editor || generation) && !window.confirm('当前内容尚未保存，确定离开吗？')) return; setPage(id); setEditor(null); setGeneration(null); setPublication(null); setQuery(''); setMessage(''); };
   const updateAction = async action => {

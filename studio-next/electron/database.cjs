@@ -130,6 +130,7 @@ const operations = {
         db.prepare('DELETE FROM exhibition_images WHERE exhibition_id=?').run(id);
         const insert = db.prepare('INSERT INTO exhibition_images VALUES(?,?,?,?)');
         refs.forEach((ref, position) => insert.run(id, ref.id, ref.role, position));
+        db.prepare("INSERT INTO imports(kind,source,local_id) VALUES('exhibition_images',?,?) ON CONFLICT(kind,source) DO NOTHING").run(id, id);
       }
     });
     return exhibition(db.prepare('SELECT * FROM exhibitions WHERE id=?').get(id));
@@ -264,8 +265,9 @@ const operations = {
     const generation = path.join(base, '文章生成系统');
     const config = JSON.parse(fs.readFileSync(path.join(generation, '配置', '展会配置.json'), 'utf8'));
     if (!Array.isArray(config.exhibitions)) throw new Error('展会资料格式无效');
-    const counts = { exhibitions: 0, articles: 0, images: 0, skipped: 0, errors: [] };
+    const counts = { exhibitions: 0, articles: 0, images: 0, linkedImages: 0, skipped: 0, errors: [] };
     const mapping = new Map();
+    const candidates = new Map();
     const getImport = db.prepare('SELECT local_id FROM imports WHERE kind=? AND source=?');
     const markImport = db.prepare('INSERT INTO imports VALUES(?,?,?)');
     for (const item of config.exhibitions) {
@@ -299,7 +301,7 @@ const operations = {
     for (const file of files) {
       const relative = path.relative(folder, file).split(path.sep).join('/');
       const key = createHash('sha256').update(relative).digest('hex');
-      if (getImport.get('article', key)) { counts.skipped++; continue; }
+      const existingArticle = getImport.get('article', key);
       try {
         const real = fs.realpathSync(file);
         if (!within(fs.realpathSync(folder), real) || fs.statSync(real).size > 1024 * 1024) throw new Error('文章路径或大小无效');
@@ -316,13 +318,49 @@ const operations = {
         }
         if (!paragraphs.length || references.length > 30 || new Set(references).size !== references.length) throw new Error('文章内容或图片无效');
         const imageFiles = references.map(imagePath);
-        transaction(() => {
-          const images = operations.addImages(imageFiles);
-          const result = operations.saveArticle({ title: meta.title, body: paragraphs.join('\n\n'), exhibitionId: mapping.get(meta.exhibition_id), imageIds: images.map(image => image.id) });
-          markImport.run('article', key, result.id);
-        });
-        counts.articles++; counts.images += imageFiles.length;
+        let articleId = existingArticle?.local_id;
+        if (!articleId) {
+          transaction(() => {
+            const images = operations.addImages(imageFiles);
+            const result = operations.saveArticle({ title: meta.title, body: paragraphs.join('\n\n'), exhibitionId: mapping.get(meta.exhibition_id), imageIds: images.map(image => image.id) });
+            articleId = result.id;
+            markImport.run('article', key, articleId);
+          });
+          counts.articles++; counts.images += imageFiles.length;
+        } else counts.skipped++;
+        const exhibitionId = mapping.get(meta.exhibition_id);
+        const current = db.prepare('SELECT exhibition_id FROM articles WHERE id=?').get(articleId);
+        const savedImages = db.prepare('SELECT i.id,i.digest FROM article_images a JOIN images i ON i.id=a.image_id WHERE a.article_id=? ORDER BY a.position').all(articleId);
+        const contactIndex = references.indexOf(meta.contact_image);
+        if (current?.exhibition_id === exhibitionId && contactIndex >= 0 && references.lastIndexOf(meta.contact_image) === contactIndex && savedImages.length === imageFiles.length) {
+          const digests = imageFiles.map(file => createHash('sha256').update(fs.readFileSync(file)).digest('hex'));
+          if (savedImages.every((image, index) => image.digest === digests[index])) {
+            if (!candidates.has(exhibitionId)) candidates.set(exhibitionId, new Map());
+            const entries = candidates.get(exhibitionId);
+            savedImages.forEach((image, index) => {
+              const role = index === contactIndex ? 'contact' : 'scene';
+              const unique = `${role}:${image.digest}`;
+              if (!entries.has(unique)) entries.set(unique, { id: image.id, role });
+            });
+          }
+        }
       } catch (error) { counts.errors.push({ file: relative, message: error.message }); }
+    }
+    for (const [exhibitionId, entries] of candidates) {
+      transaction(() => {
+        if (getImport.get('exhibition_images', exhibitionId)) return;
+        if (db.prepare('SELECT 1 FROM exhibition_images WHERE exhibition_id=? LIMIT 1').get(exhibitionId)) return;
+        const seenIds = new Set();
+        const refs = [...entries.values()].filter(ref => {
+          if (seenIds.has(ref.id)) return false;
+          seenIds.add(ref.id); return true;
+        }).slice(0, 100);
+        if (!refs.length) return;
+        const insert = db.prepare('INSERT INTO exhibition_images VALUES(?,?,?,?)');
+        refs.forEach((ref, index) => insert.run(exhibitionId, ref.id, ref.role, index));
+        markImport.run('exhibition_images', exhibitionId, exhibitionId);
+        counts.linkedImages += refs.length;
+      });
     }
     return counts;
   }
