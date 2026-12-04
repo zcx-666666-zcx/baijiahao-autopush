@@ -1,0 +1,17 @@
+{
+  "name": "exhibition-ai-browser",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local browser for exhibition content",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test data/*.test.cjs core/test/*.test.cjs"
+  },
+  "devDependencies": {
+    "electron": "45.6.0"
+  },
+  "dependencies": {
+    "yaml": "^2.9.1"
+  }
+}

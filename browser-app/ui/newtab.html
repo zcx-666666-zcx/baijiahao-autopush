@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'">
+  <title>新标签页</title>
+  <link rel="stylesheet" href="newtab.css">
+  <script defer src="newtab.js"></script>
+</head>
+<body>
+  <main class="page">
+    <div class="mark" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+    <h1>浏览器</h1>
+    <form id="search" class="search" role="search">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+      <input id="query" type="search" placeholder="搜索或输入网址" aria-label="搜索或输入网址" autocomplete="off" spellcheck="false">
+      <button type="submit" aria-label="搜索" title="搜索"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-7-7 7 7-7 7"/></svg></button>
+    </form>
+    <nav class="shortcuts" aria-label="常用网站">
+      <button type="button" data-url="https://baijiahao.baidu.com/"><span class="shortcut-icon baijia">百</span><span>百家号</span></button>
+      <button type="button" data-url="https://www.baidu.com/"><span class="shortcut-icon baidu">百</span><span>百度</span></button>
+      <button type="button" data-url="https://www.bing.com/"><span class="shortcut-icon bing">b</span><span>Bing</span></button>
+    </nav>
+    <p id="error" class="error" role="status" hidden></p>
+  </main>
+</body>
+</html>
