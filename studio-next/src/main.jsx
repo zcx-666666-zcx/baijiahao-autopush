@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ArrowLeft, ArrowRight, BriefcaseBusiness, Check, ChevronLeft, ChevronRight, FileText, Globe2, Image as ImageIcon, LayoutPanelLeft, LayoutPanelTop, Maximize2, PanelLeftClose, PanelRightClose, Plus, RefreshCw, Search, Upload, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, BriefcaseBusiness, Check, ChevronRight, FileText, Globe2, Image as ImageIcon, LayoutPanelLeft, LayoutPanelTop, Maximize2, PanelLeftClose, PanelRightClose, Plus, RefreshCw, Search, Settings2, Sparkles, Upload, X } from 'lucide-react';
 import './style.css';
 
 const api = window.studio;
@@ -8,6 +8,7 @@ const pages = [
   { id: 'exhibitions', label: '展会管理', icon: BriefcaseBusiness },
   { id: 'articles', label: '我的文章', icon: FileText },
   { id: 'images', label: '图片素材', icon: ImageIcon },
+  { id: 'model', label: '模型设置', icon: Settings2 },
 ];
 const fields = [
   ['city', '城市'], ['venue', '场馆'], ['address', '详细地址'], ['start', '开始日期'], ['end', '结束日期'],
@@ -42,11 +43,13 @@ function Workspace({ onFull, onCollapse, showSplit }) {
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [query, setQuery] = useState('');
+  const [model, setModel] = useState({ configured: false, model: '', key: '' });
+  const [generation, setGeneration] = useState(null);
   const reload = useCallback(async () => {
     const [e, a, i] = await Promise.all([api.data('listExhibitions'), api.data('listArticles'), api.data('listImages')]);
     setExhibitions(e); setArticles(a); setImages(i);
   }, []);
-  useEffect(() => { reload().catch(error => setMessage(error.message)); }, [reload]);
+  useEffect(() => { reload().catch(error => setMessage(error.message)); api.model('settings').then(value => setModel({ ...value, key: '' })).catch(error => setMessage(error.message)); }, [reload]);
   const perform = async action => {
     if (busy) return;
     setBusy(true); setMessage('');
@@ -62,7 +65,7 @@ function Workspace({ onFull, onCollapse, showSplit }) {
     });
   };
   const upload = () => void perform(async () => { await api.addImages(); });
-  const go = id => { setPage(id); setEditor(null); setQuery(''); setMessage(''); };
+  const go = id => { setPage(id); setEditor(null); setGeneration(null); setQuery(''); setMessage(''); };
   const term = query.trim().toLocaleLowerCase();
   const shownExhibitions = exhibitions.filter(item => `${item.name} ${item.details.city || ''} ${item.details.venue || ''}`.toLocaleLowerCase().includes(term));
   const shownArticles = articles.filter(item => item.title.toLocaleLowerCase().includes(term));
@@ -71,8 +74,8 @@ function Workspace({ onFull, onCollapse, showSplit }) {
     <div className="workspace-content">
       <nav className="side-nav" aria-label="工作台导航">{pages.map(({ id, label, icon: Icon }) => <button key={id} type="button" className={`nav-button ${page === id ? 'active' : ''}`} onClick={() => go(id)}><Icon size={17}/><span>{label}</span></button>)}</nav>
       <main className="business">
-        <div className="page-title"><div><span className="section-label">内容管理</span><h1>{editor ? (editor.id ? '编辑' : '新建') + (page === 'exhibitions' ? '展会' : '文章') : pages.find(item => item.id === page)?.label}</h1></div>
-          {editor ? <IconButton title="返回列表" onClick={() => setEditor(null)}><X size={18}/></IconButton> : page === 'images' ? <button className="button primary" onClick={upload} disabled={busy}><Upload size={16}/>添加图片</button> : <button className="button primary" onClick={() => setEditor(page === 'exhibitions' ? blankExhibition() : blankArticle())}><Plus size={16}/>{page === 'exhibitions' ? '新建展会' : '新建文章'}</button>}
+        <div className="page-title"><div><span className="section-label">内容管理</span><h1>{generation ? '生成文章' : editor ? (editor.id ? '编辑' : '新建') + (page === 'exhibitions' ? '展会' : '文章') : pages.find(item => item.id === page)?.label}</h1></div>
+          {generation ? <IconButton title="返回列表" onClick={() => setGeneration(null)}><X size={18}/></IconButton> : editor ? <IconButton title="返回列表" onClick={() => setEditor(null)}><X size={18}/></IconButton> : page === 'images' ? <button className="button primary" onClick={upload} disabled={busy}><Upload size={16}/>添加图片</button> : page === 'model' ? null : <div className="heading-buttons">{page === 'articles' && <button className="button secondary" onClick={() => setGeneration({ exhibitionId: '', notes: '' })}><Sparkles size={16}/>生成</button>}<button className="button primary" onClick={() => setEditor(page === 'exhibitions' ? blankExhibition() : blankArticle())}><Plus size={16}/>{page === 'exhibitions' ? '新建展会' : '新建文章'}</button></div>}
         </div>
         {message && <div className="message" role="status">{message}<IconButton title="关闭提示" onClick={() => setMessage('')}><X size={14}/></IconButton></div>}
         {editor && page === 'exhibitions' && <form className="editor" onSubmit={save}>
@@ -89,10 +92,17 @@ function Workspace({ onFull, onCollapse, showSplit }) {
           <p className="image-order">{editor.imageIds.map((id, index) => `${index + 1}. ${images.find(i => i.id === id)?.name || '图片'}`).join('　')}</p>
           <div className="form-actions"><button type="button" className="button secondary" onClick={() => setEditor(null)}>取消</button><button className="button primary" disabled={busy}>保存文章</button></div>
         </form>}
-        {!editor && page !== 'images' && <label className="search"><Search size={15}/><input placeholder={page === 'exhibitions' ? '搜索展会、城市或场馆' : '搜索文章'} value={query} onChange={event => setQuery(event.target.value)}/></label>}
-        {!editor && page === 'exhibitions' && <div className="record-list"><div className="list-heading">全部展会 <span>{shownExhibitions.length}</span></div>{shownExhibitions.length ? shownExhibitions.map(item => <button className="record" key={item.id} onClick={() => setEditor({ ...item, details: { ...item.details } })}><span className="record-icon"><BriefcaseBusiness size={17}/></span><span className="record-text"><strong>{item.name}</strong><small>{[item.details.city, item.details.venue].filter(Boolean).join(' · ') || '展会资料'}</small></span><ChevronRight size={16}/></button>) : <div className="empty">暂无展会</div>}</div>}
-        {!editor && page === 'articles' && <div className="record-list"><div className="list-heading">全部文章 <span>{shownArticles.length}</span></div>{shownArticles.length ? shownArticles.map(item => <button className="record" key={item.id} onClick={() => setEditor({ id: item.id, title: item.title, body: item.body, exhibitionId: item.exhibition_id || '', imageIds: item.imageIds })}><span className="record-icon article-icon"><FileText size={17}/></span><span className="record-text"><strong>{item.title}</strong><small>{exhibitions.find(e => e.id === item.exhibition_id)?.name || '未关联展会'} · 草稿</small></span><ChevronRight size={16}/></button>) : <div className="empty">暂无文章</div>}</div>}
+        {generation && <form className="editor" onSubmit={event => { event.preventDefault(); void perform(async () => {
+          const selected = exhibitions.find(item => item.id === generation.exhibitionId);
+          if (!selected) throw new Error('请选择展会');
+          const draft = await api.model('generate', { exhibition: { name: selected.name, ...selected.details }, notes: generation.notes });
+          setEditor({ ...blankArticle(), ...draft, exhibitionId: selected.id }); setGeneration(null); setMessage('草稿已生成，请核对后保存');
+        }); }}><label>选择展会<select required value={generation.exhibitionId} onChange={event => setGeneration({ ...generation, exhibitionId: event.target.value })}><option value="">请选择</option>{exhibitions.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label><label>补充要求<textarea rows={4} maxLength={6000} value={generation.notes} onChange={event => setGeneration({ ...generation, notes: event.target.value })}/></label><p className="model-note">生成时，展会资料和补充要求会发送给 OpenAI，可能产生模型费用。</p><div className="form-actions"><button type="button" className="button secondary" onClick={() => setGeneration(null)}>取消</button><button className="button primary" disabled={busy}>{busy ? '正在生成…' : '生成草稿'}</button></div></form>}
+        {!editor && !generation && (page === 'exhibitions' || page === 'articles') && <label className="search"><Search size={15}/><input placeholder={page === 'exhibitions' ? '搜索展会、城市或场馆' : '搜索文章'} value={query} onChange={event => setQuery(event.target.value)}/></label>}
+        {!editor && !generation && page === 'exhibitions' && <div className="record-list"><div className="list-heading">全部展会 <span>{shownExhibitions.length}</span></div>{shownExhibitions.length ? shownExhibitions.map(item => <button className="record" key={item.id} onClick={() => setEditor({ ...item, details: { ...item.details } })}><span className="record-icon"><BriefcaseBusiness size={17}/></span><span className="record-text"><strong>{item.name}</strong><small>{[item.details.city, item.details.venue].filter(Boolean).join(' · ') || '展会资料'}</small></span><ChevronRight size={16}/></button>) : <div className="empty">暂无展会</div>}</div>}
+        {!editor && !generation && page === 'articles' && <div className="record-list"><div className="list-heading">全部文章 <span>{shownArticles.length}</span></div>{shownArticles.length ? shownArticles.map(item => <button className="record" key={item.id} onClick={() => setEditor({ id: item.id, title: item.title, body: item.body, exhibitionId: item.exhibition_id || '', imageIds: item.imageIds })}><span className="record-icon article-icon"><FileText size={17}/></span><span className="record-text"><strong>{item.title}</strong><small>{exhibitions.find(e => e.id === item.exhibition_id)?.name || '未关联展会'} · 草稿</small></span><ChevronRight size={16}/></button>) : <div className="empty">暂无文章</div>}</div>}
         {!editor && page === 'images' && <><div className="list-heading">全部图片 <span>{images.length}</span></div>{images.length ? <div className="image-grid">{images.map(image => <ImagePreview key={image.id} image={image}/>)}</div> : <div className="empty">暂无图片</div>}</>}
+        {page === 'model' && <form className="editor" onSubmit={event => { event.preventDefault(); void perform(async () => { const settings = await api.model('save', { model: model.model.trim(), key: model.key }); setModel({ ...settings, key: '' }); setMessage('模型设置已保存'); }); }}><label>OpenAI 模型名称<input required value={model.model} placeholder="填写模型名称" onChange={event => setModel({ ...model, model: event.target.value })}/></label><label>API 密钥<input type="password" autoComplete="off" value={model.key} placeholder={model.configured ? '已保存，留空保持不变' : '填写 API 密钥'} onChange={event => setModel({ ...model, key: event.target.value })}/></label><p className="model-note">密钥使用系统加密保存在这台电脑。</p><div className="form-actions"><button className="button primary" disabled={busy}>保存设置</button></div></form>}
       </main>
     </div>
   </section>;

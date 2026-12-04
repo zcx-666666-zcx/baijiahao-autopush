@@ -1,10 +1,11 @@
 'use strict';
 
-const { app, BrowserWindow, WebContentsView, ipcMain, dialog, session } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, dialog, session, safeStorage } = require('electron');
 const { Worker } = require('node:worker_threads');
 const { randomUUID } = require('node:crypto');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
+const { createGeneration } = require('./generation.cjs');
 
 const home = pathToFileURL(path.join(__dirname, 'newtab.html')).href;
 const tabs = new Map();
@@ -121,6 +122,11 @@ app.whenReady().then(async () => {
     if (!trusted(event)) throw new Error('操作不可用');
     const result = await dialog.showOpenDialog(mainWindow, { properties: ['openFile', 'multiSelections'], filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp'] }] });
     return result.canceled ? [] : db('addImages', result.filePaths);
+  });
+  const generation = createGeneration({ directory: path.join(app.getPath('userData'), 'workspace'), safeStorage });
+  ipcMain.handle('studio:model', (event, action, payload) => {
+    if (!trusted(event) || !['settings', 'save', 'generate'].includes(action)) throw new Error('操作不可用');
+    return generation[action](payload);
   });
   ipcMain.handle('browser:command', (event, action, value) => { if (!trusted(event)) throw new Error('操作不可用'); return browserCommand(action, value); });
   ipcMain.handle('browser:bounds', (event, bounds) => {
