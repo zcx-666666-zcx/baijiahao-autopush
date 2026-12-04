@@ -9,21 +9,35 @@ const { createGeneration } = require('./generation.cjs');
 const { autoUpdater } = require('electron-updater');
 const { createUpdater } = require('./updater.cjs');
 
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+  process.exit(0);
+}
+
 const home = pathToFileURL(path.join(__dirname, 'newtab.html')).href;
 const tabs = new Map();
 let currentTab;
 let mainWindow;
 let database;
+let databaseError;
 let nextRequest = 0;
 const pending = new Map();
 let pageBounds = { x: 0, y: 0, width: 0, height: 0 };
 let browserPanelOpen = false;
+app.on('second-instance', () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+});
 
 function db(action, payload) {
   return new Promise((resolve, reject) => {
+    if (databaseError) { reject(databaseError); return; }
     const id = ++nextRequest;
     pending.set(id, { resolve, reject });
-    database.postMessage({ id, action, payload });
+    try { database.postMessage({ id, action, payload }); }
+    catch (error) { pending.delete(id); reject(error); }
   });
 }
 function validWebUrl(value) {
@@ -110,9 +124,10 @@ app.whenReady().then(async () => {
     const request = pending.get(id); if (!request) return; pending.delete(id);
     if (error) request.reject(new Error(error)); else request.resolve(value);
   });
-  const failDatabase = error => { for (const request of pending.values()) request.reject(error); pending.clear(); };
+  const failDatabase = error => { databaseError = error; for (const request of pending.values()) request.reject(error); pending.clear(); };
   database.on('error', failDatabase);
-  database.on('exit', code => { if (code) failDatabase(new Error('本地资料服务已停止')); });
+  database.on('exit', () => failDatabase(new Error('本地资料服务已停止，请重启应用')));
+  await db('recoverPublications');
   session.fromPartition('persist:studio-sites').setPermissionRequestHandler((_web, _permission, callback) => callback(false));
   mainWindow = new BrowserWindow({ width: 1500, height: 920, minWidth: 900, minHeight: 600, title: '展会云',
     autoHideMenuBar: true,

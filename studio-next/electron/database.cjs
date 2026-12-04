@@ -77,6 +77,14 @@ function imageType(bytes) {
   throw new Error('请选择 PNG、JPEG 或 WebP 图片');
 }
 const operations = {
+  recoverPublications() {
+    return transaction(() => {
+      const now = timestamp();
+      const uncertain = db.prepare("UPDATE publication_attempts SET state='unknown',updated_at=? WHERE state='submitting'").run(now).changes;
+      const cancelled = db.prepare("UPDATE publication_attempts SET state='cancelled',updated_at=? WHERE state='preparing'").run(now).changes;
+      return { uncertain, cancelled };
+    });
+  },
   recordVisit(input) {
     const url = new URL(input.url);
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || input.url.length > 4096) throw new Error('网页地址无效');
