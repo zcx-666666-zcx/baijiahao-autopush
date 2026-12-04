@@ -54,6 +54,7 @@ if (args.includes('--build-core')) {
     const files = [
       'desktop/electron/package.json', 'desktop/electron/main.cjs',
       'desktop/electron/workspace-policy.cjs', 'desktop/electron/workspace-session.cjs',
+      'desktop/electron/local-store.cjs', 'desktop/electron/local-api.cjs', 'desktop/electron/cloud-migration.cjs', 'desktop/electron/verified-identity.cjs',
       'desktop/electron/shell.html', 'desktop/electron/shell.css', 'desktop/electron/shell.js',
       'desktop/electron/shell-preload.cjs', 'desktop/electron/workspace-preload.cjs',
       'desktop/electron/article-picker.html', 'desktop/electron/article-picker.css',
@@ -65,6 +66,7 @@ if (args.includes('--build-core')) {
       'embedded-browser/editor-transport.cjs',
       'embedded-browser/vendor/ego-browser/LICENSE',
       'local-agent/agent.mjs', 'local-agent/desktop-client.mjs', 'local-agent/prepare.mjs', 'local-agent/identity.js', 'local-agent/bridge.js',
+      'local-agent/local-publish.mjs', 'local-agent/embedded-submit.mjs',
       'local-agent/windows-dpapi.ps1', 'local-agent/atomic/prelude.js',
       'local-agent/atomic/steps.json',
     ];

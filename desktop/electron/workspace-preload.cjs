@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron')
 
 contextBridge.exposeInMainWorld('desktop', Object.freeze({
   openBaijiahao: () => ipcRenderer.invoke('workspace:open-account'),
+  migrateCloud: () => ipcRenderer.invoke('workspace:migrate-cloud'),
   session: Object.freeze({
     restore: () => ipcRenderer.invoke('workspace:session-restore'),
     save: token => ipcRenderer.invoke('workspace:session-save', token),

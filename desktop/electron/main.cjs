@@ -11,6 +11,10 @@ const { apiRequestPolicy, readLimitedBody } = require('./workspace-policy.cjs');
 const { createSessionStore, registerSessionHandlers } = require('./workspace-session.cjs');
 const { checkWindowsUpdate, downloadWindowsUpdate, launchWindowsInstaller } = require('./windows-update.cjs');
 const { publicKey: updatePublicKey } = require('./windows-update-config.cjs');
+const { createLocalStore } = require('./local-store.cjs');
+const { isLocalContentPath, handleLocalContentRequest } = require('./local-api.cjs');
+const { migrateCloud } = require('./cloud-migration.cjs');
+const { createVerifiedIdentityStore } = require('./verified-identity.cjs');
 
 const WORKSPACE = 'https://zhanhui.cloud/baijiahao/';
 const LOCAL_WORKSPACE = 'workspace://app/';
@@ -29,6 +33,36 @@ let checking = false;
 let monitor;
 let picker;
 let identityAssociationAvailable = false;
+const localStores = new Map();
+let localAccess;
+let verifiedIdentity;
+
+function localStore(userId) {
+  if (!localStores.has(userId)) localStores.set(userId, createLocalStore({ directory: app.getPath('userData'), userId }));
+  return localStores.get(userId);
+}
+
+async function localUser(request) {
+  const match = /^Bearer ([A-Za-z0-9_-]{32,256})$/.exec(request.headers.get('authorization') || '');
+  if (!match || await workspaceToken() !== match[1]) throw Object.assign(new Error('请先登录工作台'), { status: 401 });
+  let access = localAccess?.token === match[1] ? localAccess : undefined;
+  if (!access) {
+    try {
+      access = await workspaceAccess();
+      if (access.token !== match[1]) throw Object.assign(new Error('账号已变化'), { authRejected: true });
+      await verifiedIdentity.bind(match[1], access.userId);
+    } catch (error) {
+      if (error?.authRejected) { await verifiedIdentity.clear(match[1]); throw Object.assign(error, { status: 401 }); }
+      if (!error?.networkUnavailable) throw Object.assign(error, { status: 503 });
+      const userId = await verifiedIdentity.lookup(match[1]);
+      if (!userId || await workspaceToken() !== match[1]) throw Object.assign(error, { status: 503 });
+      access = { token: match[1], userId };
+    }
+  }
+  if (await workspaceToken() !== match[1]) throw Object.assign(new Error('账号已变化'), { status: 401 });
+  localAccess = access;
+  return access.userId;
+}
 
 function workspaceUrl(value) {
   try {
@@ -52,6 +86,18 @@ function installWorkspaceProtocol(workSession) {
       if (url.pathname.startsWith('/api/')) {
         const policy = apiRequestPolicy(request.method, url.pathname);
         if (!policy.allowed) return new Response(null, { status: 400 });
+        if (isLocalContentPath(url.pathname)) {
+          let userId;
+          try { userId = await localUser(request); }
+          catch (error) { return Response.json({ detail: error.status === 503 ? '暂时无法确认本机账号，请联网后重试' : '请先登录工作台' }, { status: error.status || 401 }); }
+          let localRequest = request;
+          if (request.body && request.method !== 'GET') {
+            const result = await readLimitedBody(request, policy.limit);
+            if (result.tooLarge) return new Response(null, { status: 413 });
+            localRequest = new Request(request.url, { method: request.method, headers: request.headers, body: result.body });
+          }
+          return handleLocalContentRequest(localRequest, localStore(userId));
+        }
         const destination = new URL(url.pathname.slice(1) + url.search, WORKSPACE);
         const headers = new Headers();
         for (const name of ['accept', 'authorization', 'content-type']) {
@@ -156,8 +202,12 @@ async function workspaceAccess() {
     response = await fetch(new URL('api/auth/me', WORKSPACE), {
       headers: { Authorization: `Bearer ${token}` }, redirect: 'error', signal: AbortSignal.timeout(10000),
     });
-  } catch { throw new Error('无法连接工作台，请检查网络'); }
-  if (!response.ok) throw new Error('请重新登录工作台');
+  } catch { throw Object.assign(new Error('无法连接工作台，请检查网络'), { networkUnavailable: true }); }
+  if (!response.ok) {
+    const error = new Error(response.status === 401 ? '请重新登录工作台' : '无法连接工作台，请检查网络');
+    if (response.status === 401 || response.status === 403) error.authRejected = true;
+    throw error;
+  }
   const user = await response.json();
   if (typeof user.id !== 'string' || !ID.test(user.id)) throw new Error('无法确认工作台登录状态');
   if (await workspaceToken() !== token) throw new Error('工作台登录已变化，请重试');
@@ -296,6 +346,20 @@ ipcMain.handle('workspace:open-account', async event => {
   return showPage('account');
 });
 
+ipcMain.handle('workspace:migrate-cloud', async event => {
+  if (!workspace || event.sender !== workspace.webContents || event.senderFrame !== workspace.webContents.mainFrame ||
+      !workspaceUrl(event.senderFrame.url) || switching) return { ok: false, message: '当前无法迁移资料' };
+  switching = true;
+  try {
+    const access = await workspaceAccess();
+    const store = localStore(access.userId);
+    const result = await migrateCloud({ base: WORKSPACE, token: access.token, userId: access.userId, store,
+      assertCurrent: async () => { const current = await workspaceAccess(); if (current.userId !== access.userId || current.token !== access.token) throw new Error('账号已变化，请重新登录后重试'); } });
+    return { ok: true, ...result, message: result.alreadyComplete ? '资料已迁移到本机' : '资料已保存到本机' };
+  } catch (error) { return { ok: false, message: error?.message || '迁移失败，请重试' }; }
+  finally { switching = false; }
+});
+
 ipcMain.handle('shell:navigate', (event, action) => {
   if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame ||
       visible !== 'account' || switching || !['back', 'forward', 'reload'].includes(action)) return;
@@ -395,6 +459,42 @@ ipcMain.handle('article-picker:cancel', event => {
   if (pickerSender(event)) picker.finish(null);
 });
 
+ipcMain.handle('shell:publish-local', async event => {
+  if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame ||
+      visible !== 'account' || switching) return { ok: false, message: '请先打开百家号并登录' };
+  switching = true;
+  try {
+    const access = await workspaceAccess();
+    const store = localStore(access.userId);
+    const locked = new Set((await store.listPublications()).filter(entry => ['preparing', 'unknown', 'confirmed'].includes(entry.status)).map(entry => entry.article_id));
+    const articles = (await store.listArticles()).filter(article => !locked.has(article.id) && article.approved === true &&
+      Array.isArray(article.asset_ids) && article.asset_ids.length === 4 &&
+      typeof article.body === 'string' && article.body.split(/\n\s*\n/).filter(part => part.trim()).length === 4);
+    if (!articles.length) return { ok: false, message: '请先核对文章并选择四张图片' };
+    const selected = await pickArticle(articles);
+    if (!selected) return { ok: true, message: '已取消' };
+    await sameWorkspace(access);
+    const article = articles.find(item => item.id === selected);
+    const identity = await browser.readIdentityWithFullId({ userId: access.userId, accountId: 'local' });
+    validateLocalIdentity(identity);
+    await sameWorkspace(access);
+    const confirmation = await dialog.showMessageBox(window, { type: 'question', title: '确认发布',
+      message: `发布文章：${article.title}`, detail: `当前百家号 ID：${identity.fullId}\n请确认账号正确。应用将准备内容并尝试提交。`,
+      buttons: ['取消', '确认发布'], defaultId: 0, cancelId: 0, noLink: true });
+    if (confirmation.response !== 1) return { ok: true, message: '已取消' };
+    await sameWorkspace(access);
+    const module = await import(pathToFileURL(path.join(__dirname, '../../local-agent/local-publish.mjs')).href);
+    const result = await module.publishLocalArticle({ articleId: selected, userId: access.userId, store, browser, expectedIdentity: identity,
+      assertWorkspace: () => sameWorkspace(access) });
+    return result.state === 'confirmed' ? { ok: true, message: '已提交，请在百家号查看审核状态' } :
+      { ok: false, message: '提交结果待核实，请在百家号查看，勿重复发布' };
+  } catch (error) {
+    const message = typeof error?.message === 'string' && /^(请|无法|文章|百家号|工作台|发布|账号)/.test(error.message)
+      ? error.message : '发布未完成，请查看发布记录并核实';
+    return { ok: false, message };
+  } finally { switching = false; }
+});
+
 ipcMain.handle('shell:prepare', async event => {
   if (!PREPARATION_ENABLED) return { ok: false, message: '文章准备暂未开放' };
   if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || visible !== 'account' || switching) {
@@ -492,9 +592,16 @@ if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', () => { if (window) { if (window.isMinimized()) window.restore(); window.focus(); } });
   app.whenReady().then(() => {
+    verifiedIdentity = createVerifiedIdentityStore({ directory: app.getPath('userData'), safeStorage });
+    const sessionStore = createSessionStore({ directory: app.getPath('userData'), safeStorage });
     registerSessionHandlers({
       ipcMain,
-      store: createSessionStore({ directory: app.getPath('userData'), safeStorage }),
+      store: { ...sessionStore, clear: async token => {
+        const result = await sessionStore.clear(token);
+        await verifiedIdentity.clear(token);
+        if (localAccess?.token === token) localAccess = undefined;
+        return result;
+      } },
       isWorkspace: event => Boolean(workspace && event.sender === workspace.webContents &&
         event.senderFrame === workspace.webContents.mainFrame && workspaceUrl(event.senderFrame.url)),
     });

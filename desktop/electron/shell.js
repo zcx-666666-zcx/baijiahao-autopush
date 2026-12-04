@@ -18,7 +18,7 @@ function selectPage(name) {
   }
   controls.hidden = name !== 'account'
   identify.hidden = name !== 'account' || !associationAvailable
-  prepare.hidden = true
+  prepare.hidden = name !== 'account'
   notice.textContent = ''
   notice.classList.remove('error')
 }
@@ -74,13 +74,13 @@ identify.addEventListener('click', async () => {
 prepare.addEventListener('click', async () => {
   prepare.disabled = true
   identify.disabled = true
-  notice.textContent = '正在准备，请稍候'
+  notice.textContent = '正在发布，请稍候'
   notice.classList.remove('error')
   try {
-    const result = await window.desktop.prepare()
+    const result = await window.desktop.publishLocal()
     notice.textContent = result.message
     notice.classList.toggle('error', !result.ok)
-  } catch { notice.textContent = '准备失败，请检查账号和文章'; notice.classList.add('error') }
+  } catch { notice.textContent = '发布未完成，请查看发布记录并核实'; notice.classList.add('error') }
   finally { prepare.disabled = false; identify.disabled = false }
 })
 

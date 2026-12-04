@@ -43,8 +43,8 @@ function toFields(item: Exhibition): ExhibitionFields {
   return fields
 }
 
-export default function Exhibitions({ token, onGenerate, onImport, refreshKey = 0 }: {
-  token: string; onGenerate?: (item: Exhibition) => void; onImport?: () => void; refreshKey?: number
+export default function Exhibitions({ token, onGenerate, onImport, importLabel = '导入原有资料', localMode = false, refreshKey = 0 }: {
+  token: string; onGenerate?: (item: Exhibition) => void; onImport?: () => void; importLabel?: string; localMode?: boolean; refreshKey?: number
 }) {
   const [items, setItems] = useState<Exhibition[]>([])
   const [assets, setAssets] = useState<Asset[]>([])
@@ -134,7 +134,7 @@ export default function Exhibitions({ token, onGenerate, onImport, refreshKey = 
       const asset = await request<Asset>('/assets', token, { method: 'POST', body: form })
       setAssets(current => [asset, ...current.filter(item => item.id !== asset.id)])
       setDraft(current => current ? { ...current, asset_refs: [...current.asset_refs, { asset_id: asset.id, role: 'scene' }] } : current)
-    } catch (reason) { setError(reason instanceof Error ? reason.message : '图片上传失败，请重试') }
+    } catch (reason) { setError(reason instanceof Error ? reason.message : '图片添加失败，请重试') }
     finally { setBusy(false); if (uploadRef.current) uploadRef.current.value = '' }
   }
 
@@ -143,8 +143,8 @@ export default function Exhibitions({ token, onGenerate, onImport, refreshKey = 
   </label>
 
   return <div className="exhibitions">
-    <div className="page-heading"><div><h1>展会管理</h1><p>整理展会资料和图片。</p></div>
-      <div className="heading-actions">{onImport && <button className="button secondary" onClick={onImport}><Upload size={16} />导入原有资料</button>}<button className="icon-button" title="刷新" aria-label="刷新展会" disabled={busy} onClick={() => void refresh()}><RefreshCw size={17} /></button><button className="button primary" onClick={() => openEditor()}><Plus size={17} />添加展会</button></div></div>
+    <div className="page-heading"><div><h1>展会管理</h1><p>{localMode ? '展会资料和图片保存在这台电脑。' : '整理展会资料和图片。'}</p></div>
+      <div className="heading-actions">{onImport && <button className="button secondary" onClick={onImport}><Upload size={16} />{importLabel}</button>}<button className="icon-button" title="刷新" aria-label="刷新展会" disabled={busy} onClick={() => void refresh()}><RefreshCw size={17} /></button><button className="button primary" onClick={() => openEditor()}><Plus size={17} />添加展会</button></div></div>
     {error && !draft && <div className="alert" role="alert">{error}</div>}
     {notice && <div className="notice" role="status">{notice}</div>}
     <div className="exhibition-toolbar">
@@ -167,12 +167,12 @@ export default function Exhibitions({ token, onGenerate, onImport, refreshKey = 
         {error && <div className="alert" role="alert">{error}</div>}
         <div className="exhibition-grid">{textInput('name', '展会名称', true)}{textInput('edition', '届次')}{textInput('start_time', '开始时间')}{textInput('end_time', '结束时间')}{textInput('city', '城市')}{textInput('venue', '场馆')}{textInput('address', '详细地址')}{textInput('scale', '展会规模')}{textInput('organizer', '主办方')}{textInput('host', '承办方')}{textInput('co_organizer', '协办方')}</div>
         <div className="exhibition-details">{longFields.map(field => <label key={field.key}>{field.label}<textarea rows={3} maxLength={maxLengths[field.key]} value={draft[field.key]} onChange={event => change(field.key, event.target.value)} /></label>)}</div>
-        <section className="exhibition-assets"><div className="exhibition-section-heading"><h2>展会图片</h2><span>{draft.asset_refs.length} / 50 张</span><button type="button" className="button secondary exhibition-upload" disabled={busy || draft.asset_refs.length >= 50} onClick={() => uploadRef.current?.click()}><Upload size={15} />上传图片</button><input ref={uploadRef} type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={event => void upload(event.target.files?.[0])} /></div>
+        <section className="exhibition-assets"><div className="exhibition-section-heading"><h2>展会图片</h2><span>{draft.asset_refs.length} / 50 张</span><button type="button" className="button secondary exhibition-upload" disabled={busy || draft.asset_refs.length >= 50} onClick={() => uploadRef.current?.click()}><Upload size={15} />{localMode ? '添加图片' : '上传图片'}</button><input ref={uploadRef} type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={event => void upload(event.target.files?.[0])} /></div>
           {assets.length ? <div className="exhibition-assets-list">{assets.map(asset => {
             const selected = draft.asset_refs.find(ref => ref.asset_id === asset.id)
             return <div className="exhibition-asset" key={asset.id}><label className="exhibition-asset-choice"><input type="checkbox" checked={Boolean(selected)} disabled={busy || (!selected && draft.asset_refs.length >= 50)} onChange={event => setDraft(current => current ? { ...current, asset_refs: event.target.checked ? [...current.asset_refs, { asset_id: asset.id, role: 'scene' }] : current.asset_refs.filter(ref => ref.asset_id !== asset.id) } : current)} /><AssetThumbnail asset={asset} token={token} className="exhibition-thumbnail" /><span title={asset.filename}>{asset.filename}</span></label>
               {selected && <select aria-label={`${asset.filename}的图片类型`} value={selected.role} onChange={event => setDraft(current => current ? { ...current, asset_refs: current.asset_refs.map(ref => ref.asset_id === asset.id ? { ...ref, role: event.target.value as AssetRole } : ref) } : current)}>{Object.entries(roles).map(([role, label]) => <option key={role} value={role}>{label}</option>)}</select>}</div>
-          })}</div> : <p className="exhibition-muted">还没有图片，请先在“我的图片”中上传。</p>}
+          })}</div> : <p className="exhibition-muted">还没有图片，请先添加图片。</p>}
         </section>
         <div className="modal-actions"><button type="button" className="button secondary" disabled={busy} onClick={() => setDraft(null)}>取消</button><button className="button primary" disabled={busy}>{busy ? '正在保存…' : '保存展会'}</button></div>
       </form>

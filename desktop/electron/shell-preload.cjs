@@ -4,6 +4,7 @@ contextBridge.exposeInMainWorld('desktop', Object.freeze({
   show: name => ipcRenderer.invoke('shell:show', name),
   identify: () => ipcRenderer.invoke('shell:identify'),
   prepare: () => ipcRenderer.invoke('shell:prepare'),
+  publishLocal: () => ipcRenderer.invoke('shell:publish-local'),
   update: () => ipcRenderer.invoke('shell:update'),
   navigate: action => ipcRenderer.invoke('shell:navigate', action),
   openAddress: value => ipcRenderer.invoke('shell:open-address', value),

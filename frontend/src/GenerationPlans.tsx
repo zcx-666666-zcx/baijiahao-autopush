@@ -18,7 +18,7 @@ const runStatus: Record<string, string> = {
   failed: '生成失败', cancelled: '已取消',
 }
 
-export default function GenerationPlans({ token }: { token: string }) {
+export default function GenerationPlans({ token, localMode = false }: { token: string; localMode?: boolean }) {
   const [plans, setPlans] = useState<Plan[]>([])
   const [open, setOpen] = useState(false)
   const [error, setError] = useState('')
@@ -84,11 +84,12 @@ export default function GenerationPlans({ token }: { token: string }) {
 
   return <>
     <div className="page-heading">
-      <div><h1>定时写文章</h1><p>按计划生成文章草稿，检查后再发布。</p></div>
-      <button className="button primary" onClick={() => setOpen(true)}><Plus size={17} />新建计划</button>
+      <div><h1>定时写文章</h1><p>{localMode ? '本机保存模式暂不支持定时生成。' : '按计划生成文章草稿，检查后再发布。'}</p></div>
+      {!localMode && <button className="button primary" onClick={() => setOpen(true)}><Plus size={17} />新建计划</button>}
     </div>
     {error && !open && <div className="alert global-alert"><span>{error}</span><button className="icon-button" onClick={() => setError('')} aria-label="关闭" title="关闭"><X size={16} /></button></div>}
     <div className="list-caption"><strong>我的计划</strong><span>{plans.length} 项</span></div>
+    {localMode && <div className="hint">原有云端计划仍可在这里查看和停止；生成结果保存在云端，不会自动出现在本机文章中。</div>}
     {plans.length ? <div className="table-wrap"><table>
       <thead><tr><th>计划名称</th><th>主题</th><th>生成频率</th><th>下次生成</th><th>状态</th><th>提示</th><th /></tr></thead>
       <tbody>{plans.map(plan => <tr key={plan.id}>
@@ -96,10 +97,10 @@ export default function GenerationPlans({ token }: { token: string }) {
         <td>{new Date(plan.next_run_at).toLocaleString('zh-CN')}</td><td>{plan.running ? '生成中' : plan.enabled ? '已开启' : '已停止'}</td><td className="job-error">{plan.last_error || '—'}</td>
         <td><div className="table-actions"><button className="text-button" onClick={() => void showRuns(plan)}>查看记录</button>
           {plan.running && <button className="text-button danger" disabled={busy} onClick={() => void interrupt(plan.id)}>标记中断</button>}
-          {plan.enabled ? <button className="text-button danger" disabled={busy} onClick={() => void disable(plan.id)}>停止</button> : <button className="text-button" disabled={busy || plan.running} onClick={() => void enable(plan.id)}>开启</button>}
+          {plan.enabled ? <button className="text-button danger" disabled={busy} onClick={() => void disable(plan.id)}>停止</button> : !localMode && <button className="text-button" disabled={busy || plan.running} onClick={() => void enable(plan.id)}>开启</button>}
         </div></td>
       </tr>)}</tbody>
-    </table></div> : <div className="empty"><span className="empty-icon"><CalendarClock size={24} /></span><strong>还没有生成计划</strong><p>创建计划后，文章草稿会按时生成。</p><button className="button secondary" onClick={() => setOpen(true)}><Plus size={16} />新建计划</button></div>}
+    </table></div> : <div className="empty"><span className="empty-icon"><CalendarClock size={24} /></span><strong>还没有生成计划</strong>{!localMode && <><p>创建计划后，文章草稿会按时生成。</p><button className="button secondary" onClick={() => setOpen(true)}><Plus size={16} />新建计划</button></>}</div>}
 
     {open && <div className="modal-backdrop"><section className="modal" role="dialog" aria-modal="true" aria-label="新建生成计划">
       <div className="modal-head"><div><h2>新建生成计划</h2><p>生成后请检查内容和图片。</p></div><button className="icon-button" onClick={() => setOpen(false)} disabled={busy} aria-label="关闭" title="关闭"><X size={19} /></button></div>
