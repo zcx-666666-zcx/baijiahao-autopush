@@ -35,6 +35,13 @@ db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=50
     kind TEXT NOT NULL, source TEXT NOT NULL, local_id TEXT NOT NULL,
     PRIMARY KEY(kind, source)
   );
+  CREATE TABLE IF NOT EXISTS browser_visits (
+    id TEXT PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL, visited_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS browser_visits_recent ON browser_visits(visited_at DESC);
+  CREATE TABLE IF NOT EXISTS browser_bookmarks (
+    id TEXT PRIMARY KEY, url TEXT NOT NULL UNIQUE, title TEXT NOT NULL, created_at TEXT NOT NULL
+  );
 `);
 
 const timestamp = () => new Date().toISOString();
@@ -63,6 +70,26 @@ function imageType(bytes) {
   throw new Error('请选择 PNG、JPEG 或 WebP 图片');
 }
 const operations = {
+  recordVisit(input) {
+    const url = new URL(input.url);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || input.url.length > 4096) throw new Error('网页地址无效');
+    const title = typeof input.title === 'string' ? input.title.slice(0, 300) : '';
+    db.prepare('INSERT INTO browser_visits VALUES(?,?,?,?)').run(randomUUID(), url.href, title, timestamp());
+    db.prepare('DELETE FROM browser_visits WHERE id IN (SELECT id FROM browser_visits ORDER BY visited_at DESC LIMIT -1 OFFSET 10000)').run();
+  },
+  listVisits() { return db.prepare('SELECT * FROM browser_visits ORDER BY visited_at DESC LIMIT 200').all().map(clean); },
+  deleteVisit(id) { db.prepare('DELETE FROM browser_visits WHERE id=?').run(id); },
+  clearVisits() { db.prepare('DELETE FROM browser_visits').run(); },
+  listBookmarks() { return db.prepare('SELECT * FROM browser_bookmarks ORDER BY created_at DESC').all().map(clean); },
+  toggleBookmark(input) {
+    const url = new URL(input.url);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || input.url.length > 4096) throw new Error('网页地址无效');
+    const existing = db.prepare('SELECT id FROM browser_bookmarks WHERE url=?').get(url.href);
+    if (existing) { db.prepare('DELETE FROM browser_bookmarks WHERE id=?').run(existing.id); return false; }
+    db.prepare('INSERT INTO browser_bookmarks VALUES(?,?,?,?)').run(randomUUID(), url.href, typeof input.title === 'string' ? input.title.slice(0, 300) : '', timestamp());
+    return true;
+  },
+  deleteBookmark(id) { db.prepare('DELETE FROM browser_bookmarks WHERE id=?').run(id); },
   listExhibitions() { return db.prepare('SELECT * FROM exhibitions ORDER BY updated_at DESC').all().map(exhibition); },
   saveExhibition(input) {
     const name = text(input.name, 200, true);

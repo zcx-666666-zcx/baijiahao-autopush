@@ -7,6 +7,8 @@ contextBridge.exposeInMainWorld('studio', Object.freeze({
   importCollection: () => ipcRenderer.invoke('studio:import'),
   model: (action, payload) => ipcRenderer.invoke('studio:model', action, payload),
   browser: (action, value) => ipcRenderer.invoke('browser:command', action, value),
+  browserLibrary: (action, value) => ipcRenderer.invoke('browser:library', action, value),
+  browserPanel: visible => ipcRenderer.invoke('browser:panel', visible),
   browserBounds: bounds => ipcRenderer.invoke('browser:bounds', bounds),
   browserState: () => ipcRenderer.invoke('browser:state'),
   onBrowserState: callback => { const listener = (_event, state) => callback(state); ipcRenderer.on('browser:changed', listener); return () => ipcRenderer.removeListener('browser:changed', listener); }

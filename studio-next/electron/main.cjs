@@ -15,6 +15,7 @@ let database;
 let nextRequest = 0;
 const pending = new Map();
 let pageBounds = { x: 0, y: 0, width: 0, height: 0 };
+let browserPanelOpen = false;
 
 function db(action, payload) {
   return new Promise((resolve, reject) => {
@@ -54,7 +55,7 @@ function layout() {
   const h = Math.max(0, Math.min(height - y, Math.round(pageBounds.height)));
   for (const tab of tabs.values()) {
     tab.view.setBounds({ x, y, width: w, height: h });
-    tab.view.setVisible(tab.id === currentTab && w > 0 && h > 0);
+    tab.view.setVisible(tab.id === currentTab && !browserPanelOpen && w > 0 && h > 0);
   }
 }
 async function addTab(address = '') {
@@ -69,6 +70,10 @@ async function addTab(address = '') {
   web.on('will-navigate', (event, url) => { if (url !== home && !validWebUrl(url)) event.preventDefault(); });
   web.on('will-redirect', (event, url) => { if (!validWebUrl(url)) event.preventDefault(); });
   for (const name of ['page-title-updated', 'did-start-loading', 'did-stop-loading', 'did-navigate', 'did-navigate-in-page']) web.on(name, notify);
+  web.on('did-finish-load', () => {
+    const url = web.getURL();
+    if (validWebUrl(url)) void db('recordVisit', { url, title: web.getTitle() }).catch(() => {});
+  });
   layout(); notify();
   try { await web.loadURL(toUrl(address)); } catch { notify(); }
   return id;
@@ -135,6 +140,14 @@ app.whenReady().then(async () => {
     return generation[action](payload);
   });
   ipcMain.handle('browser:command', (event, action, value) => { if (!trusted(event)) throw new Error('操作不可用'); return browserCommand(action, value); });
+  ipcMain.handle('browser:library', (event, action, value) => {
+    if (!trusted(event) || !['listVisits', 'deleteVisit', 'clearVisits', 'listBookmarks', 'toggleBookmark', 'deleteBookmark'].includes(action)) throw new Error('操作不可用');
+    return db(action, value);
+  });
+  ipcMain.handle('browser:panel', (event, visible) => {
+    if (!trusted(event) || typeof visible !== 'boolean') throw new Error('操作不可用');
+    browserPanelOpen = visible; layout();
+  });
   ipcMain.handle('browser:bounds', (event, bounds) => {
     if (!trusted(event) || !bounds || !['x', 'y', 'width', 'height'].every(key => Number.isFinite(bounds[key]))) throw new Error('位置无效');
     pageBounds = bounds; layout();

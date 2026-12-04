@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ArrowLeft, ArrowRight, BriefcaseBusiness, Check, ChevronRight, FileText, Globe2, Image as ImageIcon, LayoutPanelLeft, LayoutPanelTop, Maximize2, PanelLeftClose, PanelRightClose, Plus, RefreshCw, Search, Settings2, Sparkles, Upload, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Bookmark, BriefcaseBusiness, Check, ChevronRight, Clock3, FileText, Globe2, Image as ImageIcon, LayoutPanelLeft, LayoutPanelTop, Maximize2, PanelLeftClose, PanelRightClose, Plus, RefreshCw, Search, Settings2, Sparkles, Star, Trash2, Upload, X } from 'lucide-react';
 import './style.css';
 
 const api = window.studio;
@@ -117,9 +117,17 @@ function Browser({ mode, onWorkspaceOnly, onBrowserOnly, onSplit }) {
   const [address, setAddress] = useState('');
   const [focused, setFocused] = useState(false);
   const [error, setError] = useState('');
+  const [panel, setPanel] = useState(null);
+  const [visits, setVisits] = useState([]);
+  const [bookmarks, setBookmarks] = useState([]);
   const viewport = useRef(null);
   const active = state.tabs.find(tab => tab.id === state.active);
   useEffect(() => { const unsubscribe = api.onBrowserState(setState); api.browserState().then(setState).catch(e => setError(e.message)); return unsubscribe; }, []);
+  const refreshLibrary = useCallback(async () => {
+    const [history, saved] = await Promise.all([api.browserLibrary('listVisits'), api.browserLibrary('listBookmarks')]);
+    setVisits(history); setBookmarks(saved);
+  }, []);
+  useEffect(() => { refreshLibrary().catch(e => setError(e.message)); return () => { void api.browserPanel(false); }; }, [refreshLibrary]);
   useEffect(() => { if (!focused) setAddress(active?.url || ''); }, [active?.url, focused]);
   useLayoutEffect(() => {
     const element = viewport.current;
@@ -129,12 +137,25 @@ function Browser({ mode, onWorkspaceOnly, onBrowserOnly, onSplit }) {
     const observer = new ResizeObserver(update); observer.observe(element); window.addEventListener('resize', update); update();
     return () => { cancelAnimationFrame(frame); observer.disconnect(); window.removeEventListener('resize', update); void api.browserBounds({ x: 0, y: 0, width: 0, height: 0 }); };
   }, [mode]);
-  const command = (action, value) => api.browser(action, value).catch(e => setError(e.message || '操作未完成'));
+  const command = async (action, value) => {
+    try {
+      if (panel && ['new', 'activate', 'navigate', 'home'].includes(action)) { await api.browserPanel(false); setPanel(null); }
+      return await api.browser(action, value);
+    } catch (e) { setError(e.message || '操作未完成'); }
+  };
+  const showPanel = async name => {
+    const next = panel === name ? null : name;
+    try { await api.browserPanel(Boolean(next)); setPanel(next); if (next) await refreshLibrary(); }
+    catch (e) { setError(e.message || '无法打开'); }
+  };
+  const openEntry = url => command('navigate', url);
+  const libraryAction = async (action, value) => { try { await api.browserLibrary(action, value); await refreshLibrary(); } catch (e) { setError(e.message || '操作未完成'); } };
+  const starred = bookmarks.some(item => item.url === active?.url);
   return <section className={`browser ${window.studio.platform === 'win32' ? 'windows' : ''}`}>
     <div className="tab-strip"><div className="tabs">{state.tabs.map(tab => <div className={`tab ${tab.id === state.active ? 'active' : ''}`} key={tab.id}><button type="button" className="tab-label" onClick={() => command('activate', tab.id)}><Globe2 size={14}/><span>{tab.title}</span></button><IconButton title="关闭标签页" onClick={() => command('close', tab.id)}><X size={14}/></IconButton></div>)}</div><IconButton title="新建标签页" onClick={() => command('new')}><Plus size={17}/></IconButton><span className="drag-area"/><IconButton title={mode === 'split' ? '展开浏览器' : '恢复双栏'} onClick={mode === 'split' ? onBrowserOnly : onSplit}>{mode === 'split' ? <Maximize2 size={15}/> : <LayoutPanelLeft size={16}/>}</IconButton>{mode === 'split' && <IconButton title="收起浏览器" onClick={onWorkspaceOnly}><PanelRightClose size={16}/></IconButton>}</div>
-    <div className="browser-tools"><IconButton title="后退" disabled={!active?.back} onClick={() => command('back')}><ArrowLeft size={17}/></IconButton><IconButton title="前进" disabled={!active?.forward} onClick={() => command('forward')}><ArrowRight size={17}/></IconButton><IconButton title="刷新" onClick={() => command('reload')}><RefreshCw size={16}/></IconButton><form className="address" onSubmit={event => { event.preventDefault(); void command('navigate', address); event.currentTarget.querySelector('input')?.blur(); }}><Search size={15}/><input value={address} placeholder="搜索或输入网址" onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} onChange={event => setAddress(event.target.value)}/></form><IconButton title="主页" onClick={() => command('home')}><Globe2 size={17}/></IconButton></div>
+    <div className="browser-tools"><IconButton title="后退" disabled={!active?.back} onClick={() => command('back')}><ArrowLeft size={17}/></IconButton><IconButton title="前进" disabled={!active?.forward} onClick={() => command('forward')}><ArrowRight size={17}/></IconButton><IconButton title="刷新" onClick={() => command('reload')}><RefreshCw size={16}/></IconButton><form className="address" onSubmit={event => { event.preventDefault(); void openEntry(address); event.currentTarget.querySelector('input')?.blur(); }}><Search size={15}/><input value={address} placeholder="搜索或输入网址" onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} onChange={event => setAddress(event.target.value)}/></form><IconButton title={starred ? '取消收藏' : '收藏网页'} disabled={!active?.url} onClick={() => libraryAction('toggleBookmark', { url: active.url, title: active.title })}><Star size={17} fill={starred ? 'currentColor' : 'none'}/></IconButton><IconButton title="浏览记录" onClick={() => showPanel('history')}><Clock3 size={17}/></IconButton><IconButton title="收藏夹" onClick={() => showPanel('bookmarks')}><Bookmark size={17}/></IconButton><IconButton title="主页" onClick={() => openEntry('')}><Globe2 size={17}/></IconButton></div>
     {error && <div className="browser-error" role="alert">{error}<IconButton title="关闭" onClick={() => setError('')}><X size={14}/></IconButton></div>}
-    <div ref={viewport} className="browser-viewport"/>
+    <div ref={viewport} className="browser-viewport">{panel && <div className="library"><header className="library-heading"><div><h2>{panel === 'history' ? '浏览记录' : '收藏夹'}</h2><span>{panel === 'history' ? '最近浏览的网页' : '收藏的网页'}</span></div><div>{panel === 'history' && visits.length > 0 && <button className="text-button" onClick={() => { if (window.confirm('确定清除本机浏览记录吗？')) void libraryAction('clearVisits'); }}>清除记录</button>}<IconButton title="关闭" onClick={() => showPanel(panel)}><X size={17}/></IconButton></div></header><div className="library-list">{(panel === 'history' ? visits : bookmarks).length === 0 ? <div className="empty">{panel === 'history' ? '暂无浏览记录' : '暂无收藏'}</div> : (panel === 'history' ? visits : bookmarks).map(item => <div className="library-row" key={item.id}><span className="library-icon"><Globe2 size={16}/></span><button className="library-link" onClick={() => openEntry(item.url)}><strong>{item.title || item.url}</strong><span>{item.url}</span></button><IconButton title={panel === 'history' ? '删除记录' : '移除收藏'} onClick={() => libraryAction(panel === 'history' ? 'deleteVisit' : 'deleteBookmark', item.id)}><Trash2 size={15}/></IconButton></div>)}</div></div>}</div>
   </section>;
 }
 function App() {
