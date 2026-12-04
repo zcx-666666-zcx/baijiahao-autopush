@@ -171,6 +171,56 @@ const operations = {
     if (attempts.some(attempt => attempt.state === 'confirmed')) warnings.push('该文章已有发布成功记录，请勿重复发布');
     return { id: item.id, title: item.title, paragraphs: paragraphs.length, images: item.imageIds.length, warnings, attempts };
   },
+  beginPublication(input) {
+    if (!input || typeof input.articleId !== 'string' || typeof input.accountId !== 'string' || !/^[a-f0-9]{64}$/.test(input.accountId)) throw new Error('发布账号无法确认');
+    return transaction(() => {
+      const preview = operations.publicationPreview(input.articleId);
+      if (preview.warnings.length) throw new Error(preview.warnings.join('；'));
+      const row = db.prepare('SELECT * FROM articles WHERE id=?').get(input.articleId);
+      const value = article(row);
+      const images = value.imageIds.map(id => {
+        const image = db.prepare('SELECT id,name,digest,extension,size FROM images WHERE id=?').get(id);
+        return { ...image, path: path.join(imageDirectory, image.digest + image.extension) };
+      });
+      const fingerprint = createHash('sha256').update(JSON.stringify([value.title, value.body, images.map(image => image.digest)])).digest('hex');
+      if (db.prepare("SELECT id FROM publication_attempts WHERE account_id=? AND fingerprint=? AND state IN ('preparing','submitting','unknown','confirmed') LIMIT 1").get(input.accountId, fingerprint)) throw new Error('该账号已有相同内容的发布记录，请先核实');
+      const id = randomUUID(), now = timestamp();
+      db.prepare('INSERT INTO publication_attempts VALUES(?,?,?,?,?,?,?,?)').run(id, value.id, input.accountId, fingerprint, 'preparing', now, now, null);
+      return { id, article: value, images, fingerprint };
+    });
+  },
+  markSubmitting(input) {
+    return transaction(() => {
+      const item = db.prepare('SELECT * FROM publication_attempts WHERE id=?').get(input.id);
+      if (!item || item.state !== 'preparing') throw new Error('发布状态已变化');
+      if (item.account_id !== input.accountId || item.fingerprint !== input.fingerprint) throw new Error('发布账号或内容已变化');
+      const row = db.prepare('SELECT * FROM articles WHERE id=?').get(item.article_id);
+      const value = article(row);
+      const digests = value.imageIds.map(id => {
+        const image = db.prepare('SELECT digest,extension,size FROM images WHERE id=?').get(id);
+        if (!image) throw new Error('文章图片不存在');
+        const bytes = fs.readFileSync(path.join(imageDirectory, image.digest + image.extension));
+        if (bytes.length !== image.size || createHash('sha256').update(bytes).digest('hex') !== image.digest) throw new Error('文章图片已损坏');
+        return image.digest;
+      });
+      const actual = createHash('sha256').update(JSON.stringify([value.title, value.body, digests])).digest('hex');
+      if (actual !== item.fingerprint) throw new Error('文章已变化，请重新核对');
+      db.prepare("UPDATE publication_attempts SET state='submitting',updated_at=? WHERE id=?").run(timestamp(), item.id);
+      return true;
+    });
+  },
+  finishPublication(input) {
+    return transaction(() => {
+      const item = db.prepare('SELECT * FROM publication_attempts WHERE id=?').get(input.id);
+      if (!item) throw new Error('发布记录不存在');
+      if (input.state === 'cancelled' && item.state === 'preparing') {
+        db.prepare("UPDATE publication_attempts SET state='cancelled',updated_at=? WHERE id=?").run(timestamp(), item.id);
+      } else if (input.state === 'unknown' && item.state === 'submitting') {
+        db.prepare("UPDATE publication_attempts SET state='unknown',updated_at=? WHERE id=?").run(timestamp(), item.id);
+      } else throw new Error('发布状态转换无效');
+      return true;
+    });
+  },
   importCollection(source) {
     const base = fs.realpathSync(source);
     const generation = path.join(base, '文章生成系统');
