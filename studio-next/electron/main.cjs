@@ -208,6 +208,38 @@ async function cancelPreparation() {
   try { const result = await db('finishPublication', { id: preparation.id, state: 'cancelled' }); preparation = null; return result; }
   finally { preparationBusy = false; }
 }
+async function inspectPreparedPage(articleId) {
+  if (preparationBusy || preparingText || selectingImage) throw new Error('正在处理文章，请稍候');
+  preparationBusy = true;
+  try {
+    const current = await verifyPreparation(articleId);
+    const { article } = await db('getPreparation', { id: current.id, accountId: current.accountId });
+    await verifyPreparation(articleId);
+    const expected = { title: article.title, paragraphs: article.body.split(/\n\s*\n/).map(value => value.trim()).filter(Boolean) };
+    const source = `(() => {
+      const expected = ${JSON.stringify(expected).replace(/</g, '\\u003c')};
+      const url = new URL(location.href);
+      if (url.origin !== 'https://baijiahao.baidu.com' || url.pathname !== '/builder/rc/edit' || url.searchParams.get('type') !== 'news') return {error:'页面已切换'};
+      const visible = element => !!element && element.getClientRects().length > 0;
+      if ([...document.querySelectorAll('[role="dialog"]')].some(visible)) return {error:'请先关闭编辑页弹窗'};
+      const titles = [...document.querySelectorAll('[contenteditable="true"]')].filter(visible);
+      const frame = document.querySelector('iframe#ueditor_0');
+      const body = frame?.contentDocument?.body;
+      if (titles.length !== 1 || !body || !visible(frame)) return {error:'未识别到编辑器，请确认已登录并等待页面加载'};
+      const normalize = value => value.replace(/\\r/g, '').replace(/\\u00a0/g, ' ').trim();
+      const blocks = [...body.children].filter(element => normalize(element.innerText || ''));
+      const titleMatches = normalize(titles[0].innerText) === normalize(expected.title);
+      const textMatches = blocks.length === expected.paragraphs.length && blocks.every((element, index) => ['P','DIV'].includes(element.tagName) && normalize(element.innerText) === normalize(expected.paragraphs[index]));
+      const cover = document.querySelector('input[name="cover"][value="three"]');
+      return {titleMatches, textMatches, paragraphs: blocks.length, images: body.querySelectorAll('img').length, threeCovers: Boolean(cover?.checked)};
+    })()`;
+    const result = await current.web.executeJavaScript(source);
+    await verifyPreparation(articleId);
+    if (result?.error) throw new Error(result.error);
+    if (!result || typeof result.titleMatches !== 'boolean' || typeof result.textMatches !== 'boolean' || !Number.isInteger(result.images) || !Number.isInteger(result.paragraphs)) throw new Error('页面内容无法确认');
+    return result;
+  } finally { preparationBusy = false; }
+}
 async function selectPublicationImage(articleId, index, kind) {
   if (selectingImage || preparingText || preparationBusy) throw new Error('正在处理文章，请稍候');
   if (!['body', 'cover'].includes(kind) || (kind === 'cover' && index === 1)) throw new Error('封面只能使用现场图');
@@ -351,8 +383,12 @@ app.whenReady().then(async () => {
     return currentBaijiahaoIdentity();
   });
   ipcMain.handle('studio:publication-prepare', (event, action, articleId) => {
-    if (!trusted(event) || !['start', 'cancel', 'state'].includes(action)) throw new Error('操作不可用');
+    if (!trusted(event) || !['start', 'cancel', 'state', 'inspect'].includes(action)) throw new Error('操作不可用');
     if (action === 'state') return preparation ? { articleId: preparation.articleId, suffix: preparation.accountId.slice(-8) } : null;
+    if (action === 'inspect') {
+      if (typeof articleId !== 'string' || articleId.length > 128) throw new Error('操作不可用');
+      return inspectPreparedPage(articleId);
+    }
     if (action === 'start') {
       if (typeof articleId !== 'string' || articleId.length > 128) throw new Error('操作不可用');
       return startPreparation(articleId);

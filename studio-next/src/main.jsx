@@ -50,6 +50,7 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, showSplit }) {
   const [publication, setPublication] = useState(null);
   const [publicationAccount, setPublicationAccount] = useState(null);
   const [preparation, setPreparation] = useState(null);
+  const [pageInspection, setPageInspection] = useState(null);
   const [update, setUpdate] = useState({ phase: 'idle', version: '', message: '' });
   const [updateBusy, setUpdateBusy] = useState(false);
   const reload = useCallback(async () => {
@@ -89,19 +90,23 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, showSplit }) {
   };
   const inspectPublication = id => void perform(async () => {
     if (preparation && preparation.articleId !== id) throw new Error('请先结束当前文章的发布准备');
+    setPageInspection(null);
     setPublicationAccount(null);
     const preview = await api.data('publicationPreview', id);
     if (preparation?.articleId === id) preview.warnings = preview.warnings.filter(warning => warning !== '存在未结束或结果待核实的发布记录，请先核实');
     setPublication(preview);
   });
   const startPreparation = () => void perform(async () => { setPreparation(await api.publicationPrepare('start', publication.id)); setMessage('已开始准备，请核对百家号账号名称'); });
-  const cancelPreparation = () => void perform(async () => { const result = await api.publicationPrepare('cancel'); setPreparation(null); setPublication(null); setMessage(result?.state === 'unknown' ? '准备已结束，请先在百家号核实该稿件状态，暂勿重复发布' : '已结束准备'); });
+  const cancelPreparation = () => void perform(async () => { const result = await api.publicationPrepare('cancel'); setPreparation(null); setPublication(null); setPageInspection(null); setMessage(result?.state === 'unknown' ? '准备已结束，请先在百家号核实该稿件状态，暂勿重复发布' : '已结束准备'); });
+  const inspectPage = () => void perform(async () => { setPageInspection(null); setPageInspection(await api.publicationPrepare('inspect', publication.id)); });
   const inspectAccount = () => void perform(async () => { setPublicationAccount(null); setPublicationAccount(await api.publicationAccount()); });
   const prepareText = () => void perform(async () => {
+    setPageInspection(null);
     await api.prepareText(publication.id);
     setMessage('标题和正文已填写并核对，请继续添加图片和封面');
   });
   const selectPublicationImage = (index, kind) => void perform(async () => {
+    setPageInspection(null);
     await api.selectPublicationImage(publication.id, index, kind);
     setMessage('图片已交给百家号，请在上传窗口确认上传和插入结果');
   });
@@ -146,6 +151,7 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, showSplit }) {
           setMessage(imageIds.length ? '草稿已生成，请核对正文和图片后保存' : '草稿已生成，请选择三张现场图和一张联系方式图后保存');
         }); }}><label>选择展会<select required value={generation.exhibitionId} onChange={event => setGeneration({ ...generation, exhibitionId: event.target.value })}><option value="">请选择</option>{exhibitions.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label><label>补充要求<textarea rows={4} maxLength={6000} value={generation.notes} onChange={event => setGeneration({ ...generation, notes: event.target.value })}/></label><p className="model-note">生成时，展会资料和补充要求会发送给 OpenAI，可能产生模型费用。</p><div className="form-actions"><button type="button" className="button secondary" onClick={() => setGeneration(null)}>取消</button><button className="button primary" disabled={busy}>{busy ? '正在生成…' : '生成草稿'}</button></div></form>}
         {publication && <section className="publication-preview"><h2>{publication.title}</h2><div className="publication-stats"><span>正文 {publication.paragraphs} 段</span><span>图片 {publication.images} 张</span></div>{publication.warnings.length ? <div className="publication-warning">{publication.warnings.map((warning, index) => <p key={index}>{warning}</p>)}</div> : <p className="publication-ready">本地格式检查通过，请核对事实与图片内容。</p>}<p className="model-note">先打开百家号并登录，再填写标题和正文。百家号可能自动保存草稿；图片、封面和发布仍需核对。</p><div className="form-actions"><button type="button" className="button secondary" disabled={Boolean(preparation)} onClick={onOpenPublisher}>打开百家号</button><button type="button" className="button secondary" disabled={busy} onClick={inspectAccount}>识别账号</button>{!preparation && <button type="button" className="button primary" disabled={busy || publication.warnings.length > 0} onClick={startPreparation}>开始准备</button>}<button type="button" className="button primary" disabled={busy || !preparation || preparation.articleId !== publication.id || publication.warnings.length > 0} onClick={prepareText}>填写标题和正文</button></div>{publicationAccount && <p className="model-note">上次识别的校验码 {publicationAccount.suffix}；请在百家号页面确认账号名称。</p>}<div className="publication-images"><strong>文章图片</strong><p className="model-note">在百家号打开本地图片弹窗后选择图片，并在页面确认上传和插入。</p>{['现场图 1', '联系方式图', '现场图 2', '现场图 3'].map((label, index) => <button type="button" className="button secondary" key={label} disabled={busy || !preparation || preparation.articleId !== publication.id || publication.warnings.length > 0} onClick={() => selectPublicationImage(index, 'body')}>{label}</button>)}</div><div className="publication-images"><strong>三图封面</strong><p className="model-note">在百家号选择三图，依次打开封面弹窗并选择现场图；每张图片需在页面裁剪和确认。</p>{[0, 2, 3].map((index, position) => <button type="button" className="button secondary" key={index} disabled={busy || !preparation || preparation.articleId !== publication.id || publication.warnings.length > 0} onClick={() => selectPublicationImage(index, 'cover')}>封面 {position + 1}</button>)}</div></section>}
+        {publication && preparation?.articleId === publication.id && <div className="publication-images"><strong>页面核对</strong><button type="button" className="button secondary" disabled={busy} onClick={inspectPage}>检查当前页面</button>{pageInspection && <div className="page-inspection" role="status"><p>标题：{pageInspection.titleMatches ? '与本地一致' : '不一致'}</p><p>正文：{pageInspection.textMatches ? '与本地一致' : '不一致'}（{pageInspection.paragraphs} 段）</p><p>正文图片：{pageInspection.images} 张</p><p>三图模式：{pageInspection.threeCovers ? '已选择' : '未选择'}</p><p className="model-note">结果仅反映检查时的页面。图片内容、顺序和封面仍需核对。</p></div>}</div>}
         {!editor && !generation && !publication && (page === 'exhibitions' || page === 'articles') && <label className="search"><Search size={15}/><input placeholder={page === 'exhibitions' ? '搜索展会、城市或场馆' : '搜索文章'} value={query} onChange={event => setQuery(event.target.value)}/></label>}
         {!editor && !generation && page === 'exhibitions' && <div className="record-list"><div className="list-heading row-heading"><span>全部展会 <span>{shownExhibitions.length}</span></span><button type="button" className="text-button" onClick={importCollection} disabled={busy}>导入原有资料</button></div>{shownExhibitions.length ? shownExhibitions.map(item => <button className="record" key={item.id} onClick={() => setEditor({ ...item, details: { ...item.details }, imageRefs: item.imageRefs.map(ref => ({ ...ref })) })}><span className="record-icon"><BriefcaseBusiness size={17}/></span><span className="record-text"><strong>{item.name}</strong><small>{[item.details.city, item.details.venue].filter(Boolean).join(' · ') || '展会资料'}</small></span><ChevronRight size={16}/></button>) : <div className="empty">暂无展会</div>}</div>}
         {!editor && !generation && !publication && page === 'articles' && <div className="record-list"><div className="list-heading">全部文章 <span>{shownArticles.length}</span></div>{shownArticles.length ? shownArticles.map(item => <div className="article-row" key={item.id}><button className="record" onClick={() => setEditor({ id: item.id, title: item.title, body: item.body, exhibitionId: item.exhibition_id || '', imageIds: item.imageIds })}><span className="record-icon article-icon"><FileText size={17}/></span><span className="record-text"><strong>{item.title}</strong><small>{exhibitions.find(e => e.id === item.exhibition_id)?.name || '未关联展会'} · 草稿</small></span></button><button type="button" className="text-button" disabled={busy} onClick={() => inspectPublication(item.id)}>发布准备</button></div>) : <div className="empty">暂无文章</div>}</div>}
