@@ -5,6 +5,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { randomUUID, createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const YAML = require('yaml');
 
 const root = workerData.directory;
 const imageDirectory = path.join(root, 'images');
@@ -30,6 +31,10 @@ db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=50
     PRIMARY KEY(article_id, position), UNIQUE(article_id, image_id)
   );
   CREATE INDEX IF NOT EXISTS article_exhibition ON articles(exhibition_id);
+  CREATE TABLE IF NOT EXISTS imports (
+    kind TEXT NOT NULL, source TEXT NOT NULL, local_id TEXT NOT NULL,
+    PRIMARY KEY(kind, source)
+  );
 `);
 
 const timestamp = () => new Date().toISOString();
@@ -38,10 +43,14 @@ const text = (value, max, required = false) => {
   if (typeof value !== 'string' || value.length > max || (required && !value.trim())) throw new Error('请检查输入内容');
   return value.trim();
 };
+let inTransaction = false;
 const transaction = action => {
+  if (inTransaction) return action();
   db.exec('BEGIN IMMEDIATE');
+  inTransaction = true;
   try { const value = action(); db.exec('COMMIT'); return value; }
   catch (error) { db.exec('ROLLBACK'); throw error; }
+  finally { inTransaction = false; }
 };
 function exhibition(row) { return { ...row, details: JSON.parse(row.details) }; }
 function article(row) {
@@ -106,6 +115,73 @@ const operations = {
     const bytes = fs.readFileSync(path.join(imageDirectory, image.digest + image.extension));
     if (bytes.length !== image.size || createHash('sha256').update(bytes).digest('hex') !== image.digest) throw new Error('图片文件损坏');
     return `data:image/${image.extension === '.jpg' ? 'jpeg' : image.extension.slice(1)};base64,${bytes.toString('base64')}`;
+  },
+  importCollection(source) {
+    const base = fs.realpathSync(source);
+    const generation = path.join(base, '文章生成系统');
+    const config = JSON.parse(fs.readFileSync(path.join(generation, '配置', '展会配置.json'), 'utf8'));
+    if (!Array.isArray(config.exhibitions)) throw new Error('展会资料格式无效');
+    const counts = { exhibitions: 0, articles: 0, images: 0, skipped: 0, errors: [] };
+    const mapping = new Map();
+    const getImport = db.prepare('SELECT local_id FROM imports WHERE kind=? AND source=?');
+    const markImport = db.prepare('INSERT INTO imports VALUES(?,?,?)');
+    for (const item of config.exhibitions) {
+      if (typeof item?.id !== 'string' || typeof item?.fields?.name !== 'string' || !item.fields.name.trim()) continue;
+      const sourceKey = item.id;
+      const existing = getImport.get('exhibition', sourceKey);
+      if (existing) { mapping.set(item.id, existing.local_id); continue; }
+      try {
+        const details = { ...item.fields, start: item.fields.start_time || '', end: item.fields.end_time || '' };
+        const record = transaction(() => { const result = operations.saveExhibition({ name: item.fields.name, details }); markImport.run('exhibition', sourceKey, result.id); return result; });
+        mapping.set(item.id, record.id); counts.exhibitions++;
+      } catch (error) { counts.errors.push({ file: item.id, message: error.message }); }
+    }
+    const folder = path.join(generation, '各平台待发布文章', 'baijiahao');
+    if (!fs.existsSync(folder)) return counts;
+    function within(root, candidate) { const rel = path.relative(root, candidate); return rel && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel); }
+    const roots = [path.join(generation, '文章生成数据源', '展会识别后图片'), path.join(generation, '展会录入', 'records')].filter(fs.existsSync).map(p => fs.realpathSync(p));
+    function imagePath(reference) {
+      if (!reference || path.isAbsolute(reference) || reference.includes('\\') || reference.split('/').includes('..')) throw new Error('图片路径无效');
+      for (const root of roots) {
+        const candidate = reference.startsWith('文章生成系统/') ? path.resolve(base, reference) : path.resolve(root, reference);
+        if (!within(root, candidate) || !fs.existsSync(candidate)) continue;
+        const real = fs.realpathSync(candidate);
+        if (within(root, real)) return real;
+      }
+      throw new Error('找不到文章图片');
+    }
+    const files = [];
+    function walk(dir) { for (const entry of fs.readdirSync(dir, { withFileTypes: true })) { const full = path.join(dir, entry.name); if (entry.isDirectory()) walk(full); else if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) files.push(full); } }
+    walk(folder);
+    for (const file of files) {
+      const relative = path.relative(folder, file).split(path.sep).join('/');
+      const key = createHash('sha256').update(relative).digest('hex');
+      if (getImport.get('article', key)) { counts.skipped++; continue; }
+      try {
+        const real = fs.realpathSync(file);
+        if (!within(fs.realpathSync(folder), real) || fs.statSync(real).size > 1024 * 1024) throw new Error('文章路径或大小无效');
+        const raw = fs.readFileSync(real, 'utf8').replace(/\r\n/g, '\n');
+        const match = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(raw);
+        if (!match) throw new Error('文章格式无效');
+        const meta = YAML.parse(match[1]);
+        if (meta?.platform !== 'baijiahao' || meta.article_kind !== 'pending' || meta.state !== 'pending') { counts.skipped++; continue; }
+        if (!mapping.has(meta.exhibition_id)) throw new Error('关联的展会不存在');
+        const paragraphs = [], references = [];
+        for (const part of match[2].split(/\n\s*\n/).map(value => value.trim()).filter(Boolean)) {
+          const found = /^!\[[^\]]*\]\(([^\n]+)\)$/.exec(part);
+          if (found) references.push(found[1].trim()); else if (part.includes('![')) throw new Error('文章图片格式无效'); else paragraphs.push(part);
+        }
+        if (!paragraphs.length || references.length > 30 || new Set(references).size !== references.length) throw new Error('文章内容或图片无效');
+        const imageFiles = references.map(imagePath);
+        transaction(() => {
+          const images = operations.addImages(imageFiles);
+          const result = operations.saveArticle({ title: meta.title, body: paragraphs.join('\n\n'), exhibitionId: mapping.get(meta.exhibition_id), imageIds: images.map(image => image.id) });
+          markImport.run('article', key, result.id);
+        });
+        counts.articles++; counts.images += imageFiles.length;
+      } catch (error) { counts.errors.push({ file: relative, message: error.message }); }
+    }
+    return counts;
   }
 };
 

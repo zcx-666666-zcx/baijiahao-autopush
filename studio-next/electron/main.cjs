@@ -123,6 +123,12 @@ app.whenReady().then(async () => {
     const result = await dialog.showOpenDialog(mainWindow, { properties: ['openFile', 'multiSelections'], filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp'] }] });
     return result.canceled ? [] : db('addImages', result.filePaths);
   });
+  ipcMain.handle('studio:import', async event => {
+    if (!trusted(event)) throw new Error('操作不可用');
+    const result = await dialog.showOpenDialog(mainWindow, { properties: ['openDirectory'] });
+    if (result.canceled || !result.filePaths[0]) return null;
+    return db('importCollection', result.filePaths[0]);
+  });
   const generation = createGeneration({ directory: path.join(app.getPath('userData'), 'workspace'), safeStorage });
   ipcMain.handle('studio:model', (event, action, payload) => {
     if (!trusted(event) || !['settings', 'save', 'generate'].includes(action)) throw new Error('操作不可用');
