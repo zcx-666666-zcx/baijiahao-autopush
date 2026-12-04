@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ArrowLeft, ArrowRight, Bookmark, BriefcaseBusiness, Check, ChevronRight, Clock3, FileText, Globe2, Image as ImageIcon, LayoutPanelLeft, LayoutPanelTop, Maximize2, PanelLeftClose, PanelRightClose, Plus, RefreshCw, Search, Settings2, Sparkles, Star, Trash2, Upload, X } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Bookmark, BriefcaseBusiness, Check, ChevronRight, Clock3, FileText, Globe2, Image as ImageIcon, LayoutPanelLeft, LayoutPanelTop, Maximize2, PanelLeftClose, PanelRightClose, Plus, RefreshCw, Search, Settings2, Sparkles, Star, Trash2, Upload, X } from 'lucide-react';
 import './style.css';
 
 const api = window.studio;
@@ -34,7 +34,7 @@ function ImagePreview({ image, selected, onClick }) {
     <span className="image-name">{image.name}</span>
   </button>;
 }
-function Workspace({ onFull, onCollapse, showSplit }) {
+function Workspace({ onFull, onCollapse, onOpenPublisher, showSplit }) {
   const [page, setPage] = useState('exhibitions');
   const [exhibitions, setExhibitions] = useState([]);
   const [articles, setArticles] = useState([]);
@@ -45,6 +45,7 @@ function Workspace({ onFull, onCollapse, showSplit }) {
   const [query, setQuery] = useState('');
   const [model, setModel] = useState({ configured: false, model: '', key: '' });
   const [generation, setGeneration] = useState(null);
+  const [publication, setPublication] = useState(null);
   const reload = useCallback(async () => {
     const [e, a, i] = await Promise.all([api.data('listExhibitions'), api.data('listArticles'), api.data('listImages')]);
     setExhibitions(e); setArticles(a); setImages(i);
@@ -69,7 +70,8 @@ function Workspace({ onFull, onCollapse, showSplit }) {
     const result = await api.importCollection();
     if (result) setMessage(`已导入 ${result.exhibitions} 场展会、${result.articles} 篇文章，跳过 ${result.skipped} 篇；${result.errors.length} 项未能导入${result.errors.length ? `：${result.errors.slice(0, 3).map(item => `${item.file}（${item.message}）`).join('；')}` : ''}`);
   });
-  const go = id => { setPage(id); setEditor(null); setGeneration(null); setQuery(''); setMessage(''); };
+  const go = id => { setPage(id); setEditor(null); setGeneration(null); setPublication(null); setQuery(''); setMessage(''); };
+  const inspectPublication = id => void perform(async () => { setPublication(await api.data('publicationPreview', id)); });
   const term = query.trim().toLocaleLowerCase();
   const shownExhibitions = exhibitions.filter(item => `${item.name} ${item.details.city || ''} ${item.details.venue || ''}`.toLocaleLowerCase().includes(term));
   const shownArticles = articles.filter(item => item.title.toLocaleLowerCase().includes(term));
@@ -78,8 +80,8 @@ function Workspace({ onFull, onCollapse, showSplit }) {
     <div className="workspace-content">
       <nav className="side-nav" aria-label="工作台导航">{pages.map(({ id, label, icon: Icon }) => <button key={id} type="button" className={`nav-button ${page === id ? 'active' : ''}`} onClick={() => go(id)}><Icon size={17}/><span>{label}</span></button>)}</nav>
       <main className="business">
-        <div className="page-title"><div><span className="section-label">内容管理</span><h1>{generation ? '生成文章' : editor ? (editor.id ? '编辑' : '新建') + (page === 'exhibitions' ? '展会' : '文章') : pages.find(item => item.id === page)?.label}</h1></div>
-          {generation ? <IconButton title="返回列表" onClick={() => setGeneration(null)}><X size={18}/></IconButton> : editor ? <IconButton title="返回列表" onClick={() => setEditor(null)}><X size={18}/></IconButton> : page === 'images' ? <button className="button primary" onClick={upload} disabled={busy}><Upload size={16}/>添加图片</button> : page === 'model' ? null : <div className="heading-buttons">{page === 'articles' && <button className="button secondary" onClick={() => setGeneration({ exhibitionId: '', notes: '' })}><Sparkles size={16}/>生成</button>}<button className="button primary" onClick={() => setEditor(page === 'exhibitions' ? blankExhibition() : blankArticle())}><Plus size={16}/>{page === 'exhibitions' ? '新建展会' : '新建文章'}</button></div>}
+        <div className="page-title"><div><span className="section-label">内容管理</span><h1>{publication ? '发布准备' : generation ? '生成文章' : editor ? (editor.id ? '编辑' : '新建') + (page === 'exhibitions' ? '展会' : '文章') : pages.find(item => item.id === page)?.label}</h1></div>
+          {publication ? <IconButton title="返回列表" onClick={() => setPublication(null)}><X size={18}/></IconButton> : generation ? <IconButton title="返回列表" onClick={() => setGeneration(null)}><X size={18}/></IconButton> : editor ? <IconButton title="返回列表" onClick={() => setEditor(null)}><X size={18}/></IconButton> : page === 'images' ? <button className="button primary" onClick={upload} disabled={busy}><Upload size={16}/>添加图片</button> : page === 'model' ? null : <div className="heading-buttons">{page === 'articles' && <button className="button secondary" onClick={() => setGeneration({ exhibitionId: '', notes: '' })}><Sparkles size={16}/>生成</button>}<button className="button primary" onClick={() => setEditor(page === 'exhibitions' ? blankExhibition() : blankArticle())}><Plus size={16}/>{page === 'exhibitions' ? '新建展会' : '新建文章'}</button></div>}
         </div>
         {message && <div className="message" role="status">{message}<IconButton title="关闭提示" onClick={() => setMessage('')}><X size={14}/></IconButton></div>}
         {editor && page === 'exhibitions' && <form className="editor" onSubmit={save}>
@@ -93,7 +95,7 @@ function Workspace({ onFull, onCollapse, showSplit }) {
           <label>文章正文<textarea rows={12} value={editor.body} onChange={e => setEditor({ ...editor, body: e.target.value })}/></label>
           <div className="field-heading"><strong>文章图片</strong><button type="button" className="text-button" onClick={upload}>添加图片</button></div>
           {images.length ? <div className="image-grid">{images.map(image => <ImagePreview key={image.id} image={image} selected={editor.imageIds.includes(image.id)} onClick={() => setEditor({ ...editor, imageIds: editor.imageIds.includes(image.id) ? editor.imageIds.filter(id => id !== image.id) : [...editor.imageIds, image.id] })}/>)}</div> : <div className="empty compact">暂无图片</div>}
-          <p className="image-order">{editor.imageIds.map((id, index) => `${index + 1}. ${images.find(i => i.id === id)?.name || '图片'}`).join('　')}</p>
+          {editor.imageIds.length > 0 && <div className="ordered-images">{editor.imageIds.map((id, index) => <div className="ordered-image" key={id}><span>{index + 1}. {images.find(image => image.id === id)?.name || '图片'}</span><IconButton title="上移图片" disabled={index === 0} onClick={() => { const ordered = [...editor.imageIds]; [ordered[index - 1], ordered[index]] = [ordered[index], ordered[index - 1]]; setEditor({ ...editor, imageIds: ordered }); }}><ArrowUp size={15}/></IconButton><IconButton title="下移图片" disabled={index === editor.imageIds.length - 1} onClick={() => { const ordered = [...editor.imageIds]; [ordered[index], ordered[index + 1]] = [ordered[index + 1], ordered[index]]; setEditor({ ...editor, imageIds: ordered }); }}><ArrowDown size={15}/></IconButton></div>)}</div>}
           <div className="form-actions"><button type="button" className="button secondary" onClick={() => setEditor(null)}>取消</button><button className="button primary" disabled={busy}>保存文章</button></div>
         </form>}
         {generation && <form className="editor" onSubmit={event => { event.preventDefault(); void perform(async () => {
@@ -102,9 +104,10 @@ function Workspace({ onFull, onCollapse, showSplit }) {
           const draft = await api.model('generate', { exhibition: { name: selected.name, ...selected.details }, notes: generation.notes });
           setEditor({ ...blankArticle(), ...draft, exhibitionId: selected.id }); setGeneration(null); setMessage('草稿已生成，请核对后保存');
         }); }}><label>选择展会<select required value={generation.exhibitionId} onChange={event => setGeneration({ ...generation, exhibitionId: event.target.value })}><option value="">请选择</option>{exhibitions.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label><label>补充要求<textarea rows={4} maxLength={6000} value={generation.notes} onChange={event => setGeneration({ ...generation, notes: event.target.value })}/></label><p className="model-note">生成时，展会资料和补充要求会发送给 OpenAI，可能产生模型费用。</p><div className="form-actions"><button type="button" className="button secondary" onClick={() => setGeneration(null)}>取消</button><button className="button primary" disabled={busy}>{busy ? '正在生成…' : '生成草稿'}</button></div></form>}
-        {!editor && !generation && (page === 'exhibitions' || page === 'articles') && <label className="search"><Search size={15}/><input placeholder={page === 'exhibitions' ? '搜索展会、城市或场馆' : '搜索文章'} value={query} onChange={event => setQuery(event.target.value)}/></label>}
+        {publication && <section className="publication-preview"><h2>{publication.title}</h2><div className="publication-stats"><span>正文 {publication.paragraphs} 段</span><span>图片 {publication.images} 张</span></div>{publication.warnings.length ? <div className="publication-warning">{publication.warnings.map((warning, index) => <p key={index}>{warning}</p>)}</div> : <p className="publication-ready">本地格式检查通过，请核对事实与图片内容。</p>}<p className="model-note">打开百家号后可在右侧登录或手动编辑；当前不会自动填写或提交。</p><div className="form-actions"><button type="button" className="button secondary" onClick={() => setPublication(null)}>返回</button><button type="button" className="button primary" onClick={onOpenPublisher}>打开百家号</button></div></section>}
+        {!editor && !generation && !publication && (page === 'exhibitions' || page === 'articles') && <label className="search"><Search size={15}/><input placeholder={page === 'exhibitions' ? '搜索展会、城市或场馆' : '搜索文章'} value={query} onChange={event => setQuery(event.target.value)}/></label>}
         {!editor && !generation && page === 'exhibitions' && <div className="record-list"><div className="list-heading row-heading"><span>全部展会 <span>{shownExhibitions.length}</span></span><button type="button" className="text-button" onClick={importCollection} disabled={busy}>导入原有资料</button></div>{shownExhibitions.length ? shownExhibitions.map(item => <button className="record" key={item.id} onClick={() => setEditor({ ...item, details: { ...item.details } })}><span className="record-icon"><BriefcaseBusiness size={17}/></span><span className="record-text"><strong>{item.name}</strong><small>{[item.details.city, item.details.venue].filter(Boolean).join(' · ') || '展会资料'}</small></span><ChevronRight size={16}/></button>) : <div className="empty">暂无展会</div>}</div>}
-        {!editor && !generation && page === 'articles' && <div className="record-list"><div className="list-heading">全部文章 <span>{shownArticles.length}</span></div>{shownArticles.length ? shownArticles.map(item => <button className="record" key={item.id} onClick={() => setEditor({ id: item.id, title: item.title, body: item.body, exhibitionId: item.exhibition_id || '', imageIds: item.imageIds })}><span className="record-icon article-icon"><FileText size={17}/></span><span className="record-text"><strong>{item.title}</strong><small>{exhibitions.find(e => e.id === item.exhibition_id)?.name || '未关联展会'} · 草稿</small></span><ChevronRight size={16}/></button>) : <div className="empty">暂无文章</div>}</div>}
+        {!editor && !generation && !publication && page === 'articles' && <div className="record-list"><div className="list-heading">全部文章 <span>{shownArticles.length}</span></div>{shownArticles.length ? shownArticles.map(item => <div className="article-row" key={item.id}><button className="record" onClick={() => setEditor({ id: item.id, title: item.title, body: item.body, exhibitionId: item.exhibition_id || '', imageIds: item.imageIds })}><span className="record-icon article-icon"><FileText size={17}/></span><span className="record-text"><strong>{item.title}</strong><small>{exhibitions.find(e => e.id === item.exhibition_id)?.name || '未关联展会'} · 草稿</small></span></button><button type="button" className="text-button" disabled={busy} onClick={() => inspectPublication(item.id)}>发布准备</button></div>) : <div className="empty">暂无文章</div>}</div>}
         {!editor && page === 'images' && <><div className="list-heading">全部图片 <span>{images.length}</span></div>{images.length ? <div className="image-grid">{images.map(image => <ImagePreview key={image.id} image={image}/>)}</div> : <div className="empty">暂无图片</div>}</>}
         {page === 'model' && <form className="editor" onSubmit={event => { event.preventDefault(); void perform(async () => { const settings = await api.model('save', { model: model.model.trim(), key: model.key }); setModel({ ...settings, key: '' }); setMessage('模型设置已保存'); }); }}><label>OpenAI 模型名称<input required value={model.model} placeholder="填写模型名称" onChange={event => setModel({ ...model, model: event.target.value })}/></label><label>API 密钥<input type="password" autoComplete="off" value={model.key} placeholder={model.configured ? '已保存，留空保持不变' : '填写 API 密钥'} onChange={event => setModel({ ...model, key: event.target.value })}/></label><p className="model-note">密钥使用系统加密保存在这台电脑。</p><div className="form-actions"><button className="button primary" disabled={busy}>保存设置</button></div></form>}
       </main>
@@ -112,7 +115,7 @@ function Workspace({ onFull, onCollapse, showSplit }) {
   </section>;
 }
 
-function Browser({ mode, onWorkspaceOnly, onBrowserOnly, onSplit }) {
+function Browser({ mode, onWorkspaceOnly, onBrowserOnly, onSplit, openRequest, onOpenHandled }) {
   const [state, setState] = useState({ tabs: [], active: null });
   const [address, setAddress] = useState('');
   const [focused, setFocused] = useState(false);
@@ -143,6 +146,16 @@ function Browser({ mode, onWorkspaceOnly, onBrowserOnly, onSplit }) {
       return await api.browser(action, value);
     } catch (e) { setError(e.message || '操作未完成'); }
   };
+  useEffect(() => {
+    if (!openRequest) return;
+    let cancelled = false;
+    (async () => {
+      try { await api.browserPanel(false); if (!cancelled) { setPanel(null); await api.browser('new', openRequest.url); } }
+      catch (error) { if (!cancelled) setError(error.message || '无法打开百家号'); }
+      finally { if (!cancelled) onOpenHandled(openRequest.id); }
+    })();
+    return () => { cancelled = true; };
+  }, [openRequest, onOpenHandled]);
   const showPanel = async name => {
     const next = panel === name ? null : name;
     try { await api.browserPanel(Boolean(next)); setPanel(next); if (next) await refreshLibrary(); }
@@ -161,15 +174,17 @@ function Browser({ mode, onWorkspaceOnly, onBrowserOnly, onSplit }) {
 function App() {
   const [mode, setMode] = useState('split');
   const [width, setWidth] = useState(480);
+  const [openRequest, setOpenRequest] = useState(null);
+  const openHandled = useCallback(id => setOpenRequest(current => current?.id === id ? null : current), []);
   const shell = useRef(null);
   const drag = useRef(null);
   function startDrag(event) { event.currentTarget.setPointerCapture(event.pointerId); drag.current = event.pointerId; }
   function moveDrag(event) { if (drag.current !== event.pointerId || !shell.current) return; const r = shell.current.getBoundingClientRect(); setWidth(Math.max(330, Math.min(r.width - 420, event.clientX - r.left))); }
   function endDrag() { drag.current = null; }
   return <div className="app" ref={shell}>
-    <div className="workspace-wrap" style={{ display: mode === 'browser' ? 'none' : undefined, width: mode === 'workspace' ? '100%' : `min(${width}px, calc(100% - 420px))` }}><Workspace onFull={() => setMode('workspace')} onCollapse={() => setMode('browser')} showSplit={mode === 'split'}/>{mode === 'workspace' && <button className="restore-workspace" title="恢复双栏" aria-label="恢复双栏" onClick={() => setMode('split')}><LayoutPanelLeft size={17}/></button>}</div>
+    <div className="workspace-wrap" style={{ display: mode === 'browser' ? 'none' : undefined, width: mode === 'workspace' ? '100%' : `min(${width}px, calc(100% - 420px))` }}><Workspace onFull={() => setMode('workspace')} onCollapse={() => setMode('browser')} onOpenPublisher={() => { setMode('split'); setOpenRequest({ id: Date.now(), url: 'https://baijiahao.baidu.com/builder/rc/edit?type=news&is_from_cms=1' }); }} showSplit={mode === 'split'}/>{mode === 'workspace' && <button className="restore-workspace" title="恢复双栏" aria-label="恢复双栏" onClick={() => setMode('split')}><LayoutPanelLeft size={17}/></button>}</div>
     {mode === 'split' && <div className="splitter" role="separator" aria-label="调整区域宽度" aria-orientation="vertical" tabIndex={0} onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag} onKeyDown={event => { if (event.key === 'ArrowLeft') setWidth(w => Math.max(330, w - 20)); if (event.key === 'ArrowRight') setWidth(w => Math.min(shell.current.clientWidth - 420, w + 20)); }}><span/></div>}
-    {mode !== 'workspace' && <Browser mode={mode} onWorkspaceOnly={() => setMode('workspace')} onBrowserOnly={() => setMode('browser')} onSplit={() => setMode('split')}/>}
+    {mode !== 'workspace' && <Browser mode={mode} openRequest={openRequest} onOpenHandled={openHandled} onWorkspaceOnly={() => setMode('workspace')} onBrowserOnly={() => setMode('browser')} onSplit={() => setMode('split')}/>}
   </div>;
 }
 

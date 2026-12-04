@@ -81,7 +81,7 @@ async function addTab(address = '') {
 async function browserCommand(action, value) {
   const tab = tabs.get(currentTab), web = tab?.view.webContents;
   switch (action) {
-    case 'new': return addTab();
+    case 'new': return addTab(value || '');
     case 'activate': if (tabs.has(value)) currentTab = value; break;
     case 'close': {
       const closing = tabs.get(value);
@@ -120,7 +120,7 @@ app.whenReady().then(async () => {
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('will-navigate', event => event.preventDefault());
   ipcMain.handle('studio:database', (event, action, payload) => {
-    if (!trusted(event) || !['listExhibitions', 'saveExhibition', 'listArticles', 'saveArticle', 'listImages', 'imageData'].includes(action)) throw new Error('操作不可用');
+    if (!trusted(event) || !['listExhibitions', 'saveExhibition', 'listArticles', 'saveArticle', 'listImages', 'imageData', 'publicationPreview'].includes(action)) throw new Error('操作不可用');
     return db(action, payload);
   });
   ipcMain.handle('studio:add-images', async event => {

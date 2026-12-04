@@ -42,6 +42,13 @@ db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=50
   CREATE TABLE IF NOT EXISTS browser_bookmarks (
     id TEXT PRIMARY KEY, url TEXT NOT NULL UNIQUE, title TEXT NOT NULL, created_at TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS publication_attempts (
+    id TEXT PRIMARY KEY, article_id TEXT NOT NULL REFERENCES articles(id),
+    account_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('preparing','submitting','unknown','confirmed','cancelled')),
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL, evidence TEXT
+  );
+  CREATE INDEX IF NOT EXISTS publication_article ON publication_attempts(article_id, state);
 `);
 
 const timestamp = () => new Date().toISOString();
@@ -109,6 +116,7 @@ const operations = {
     if (!Array.isArray(imageIds) || imageIds.length > 30 || new Set(imageIds).size !== imageIds.length) throw new Error('图片选择无效');
     const id = input.id || randomUUID(), now = timestamp();
     if (input.id && !db.prepare('SELECT id FROM articles WHERE id=?').get(id)) throw new Error('文章不存在');
+    if (input.id && db.prepare("SELECT id FROM publication_attempts WHERE article_id=? AND state IN ('preparing','submitting','unknown') LIMIT 1").get(id)) throw new Error('该文章正在发布或结果待核实，暂不能修改');
     transaction(() => {
       db.prepare(`INSERT INTO articles(id,exhibition_id,title,body,created_at,updated_at) VALUES(?,?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET exhibition_id=excluded.exhibition_id,title=excluded.title,body=excluded.body,updated_at=excluded.updated_at`).run(id, exhibitionId, title, body, now, now);
@@ -140,6 +148,28 @@ const operations = {
     const bytes = fs.readFileSync(path.join(imageDirectory, image.digest + image.extension));
     if (bytes.length !== image.size || createHash('sha256').update(bytes).digest('hex') !== image.digest) throw new Error('图片文件损坏');
     return `data:image/${image.extension === '.jpg' ? 'jpeg' : image.extension.slice(1)};base64,${bytes.toString('base64')}`;
+  },
+  publicationPreview(id) {
+    const row = db.prepare('SELECT * FROM articles WHERE id=?').get(id);
+    if (!row) throw new Error('文章不存在');
+    const item = article(row);
+    const warnings = [];
+    if (Array.from(item.title).length < 2 || Array.from(item.title).length > 64) warnings.push('标题须为 2 至 64 字');
+    const paragraphs = item.body.split(/\n\s*\n/).map(part => part.trim()).filter(Boolean);
+    if (paragraphs.length !== 4) warnings.push('正文需要四段');
+    if (item.imageIds.length !== 4) warnings.push('需要按顺序选择四张图片');
+    for (const imageId of item.imageIds) {
+      const image = db.prepare('SELECT * FROM images WHERE id=?').get(imageId);
+      try {
+        if (!image) throw new Error();
+        const bytes = fs.readFileSync(path.join(imageDirectory, image.digest + image.extension));
+        if (bytes.length !== image.size || createHash('sha256').update(bytes).digest('hex') !== image.digest) throw new Error();
+      } catch { warnings.push('文章图片缺失或损坏'); break; }
+    }
+    const attempts = db.prepare('SELECT id,state,created_at,updated_at FROM publication_attempts WHERE article_id=? ORDER BY created_at DESC').all(id).map(clean);
+    if (attempts.some(attempt => ['preparing','submitting','unknown'].includes(attempt.state))) warnings.push('存在未结束或结果待核实的发布记录，请先核实');
+    if (attempts.some(attempt => attempt.state === 'confirmed')) warnings.push('该文章已有发布成功记录，请勿重复发布');
+    return { id: item.id, title: item.title, paragraphs: paragraphs.length, images: item.imageIds.length, warnings, attempts };
   },
   importCollection(source) {
     const base = fs.realpathSync(source);
