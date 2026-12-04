@@ -210,9 +210,10 @@ const operations = {
         if (bytes.length !== image.size || createHash('sha256').update(bytes).digest('hex') !== image.digest) throw new Error();
       } catch { warnings.push('文章图片缺失或损坏'); break; }
     }
-    const attempts = db.prepare('SELECT id,state,created_at,updated_at FROM publication_attempts WHERE article_id=? ORDER BY created_at DESC').all(id).map(clean);
-    if (attempts.some(attempt => ['preparing','submitting','unknown'].includes(attempt.state))) warnings.push('存在未结束或结果待核实的发布记录，请先核实');
-    if (attempts.some(attempt => attempt.state === 'confirmed')) warnings.push('该文章已有发布成功记录，请勿重复发布');
+    const attempts = db.prepare('SELECT id,state,created_at,updated_at,substr(account_id,-8) AS account_suffix FROM publication_attempts WHERE article_id=? ORDER BY created_at DESC LIMIT 20').all(id).map(clean);
+    const blocked = db.prepare("SELECT DISTINCT state FROM publication_attempts WHERE article_id=? AND state IN ('preparing','submitting','unknown','confirmed')").all(id);
+    if (blocked.some(attempt => ['preparing','submitting','unknown'].includes(attempt.state))) warnings.push('存在未结束或结果待核实的发布记录，请先核实');
+    if (blocked.some(attempt => attempt.state === 'confirmed')) warnings.push('该文章已有发布成功记录，请勿重复发布');
     return { id: item.id, title: item.title, paragraphs: paragraphs.length, images: item.imageIds.length, warnings, attempts };
   },
   publicationText(id) {
