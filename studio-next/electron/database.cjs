@@ -30,6 +30,13 @@ db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=50
     image_id TEXT NOT NULL REFERENCES images(id), position INTEGER NOT NULL,
     PRIMARY KEY(article_id, position), UNIQUE(article_id, image_id)
   );
+  CREATE TABLE IF NOT EXISTS exhibition_images (
+    exhibition_id TEXT NOT NULL REFERENCES exhibitions(id) ON DELETE CASCADE,
+    image_id TEXT NOT NULL REFERENCES images(id),
+    role TEXT NOT NULL CHECK(role IN ('scene','contact','other')),
+    position INTEGER NOT NULL,
+    PRIMARY KEY(exhibition_id, image_id), UNIQUE(exhibition_id, position)
+  );
   CREATE INDEX IF NOT EXISTS article_exhibition ON articles(exhibition_id);
   CREATE TABLE IF NOT EXISTS imports (
     kind TEXT NOT NULL, source TEXT NOT NULL, local_id TEXT NOT NULL,
@@ -66,7 +73,9 @@ const transaction = action => {
   catch (error) { db.exec('ROLLBACK'); throw error; }
   finally { inTransaction = false; }
 };
-function exhibition(row) { return { ...row, details: JSON.parse(row.details) }; }
+function exhibition(row) {
+  return { ...row, details: JSON.parse(row.details), imageRefs: db.prepare('SELECT image_id AS id,role FROM exhibition_images WHERE exhibition_id=? ORDER BY position').all(row.id).map(clean) };
+}
 function article(row) {
   return { ...row, imageIds: db.prepare('SELECT image_id FROM article_images WHERE article_id=? ORDER BY position').all(row.id).map(item => item.image_id) };
 }
@@ -113,7 +122,16 @@ const operations = {
     if (serialized.length > 100000) throw new Error('展会资料过长');
     const id = input.id || randomUUID(), now = timestamp();
     if (input.id && !db.prepare('SELECT id FROM exhibitions WHERE id=?').get(id)) throw new Error('展会不存在');
-    db.prepare(`INSERT INTO exhibitions VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,details=excluded.details,updated_at=excluded.updated_at`).run(id, name, serialized, now, now);
+    const refs = input.imageRefs;
+    if (refs !== undefined && (!Array.isArray(refs) || refs.length > 100 || refs.some(ref => !ref || typeof ref.id !== 'string' || !['scene', 'contact', 'other'].includes(ref.role)) || new Set(refs.map(ref => ref.id)).size !== refs.length)) throw new Error('展会图片选择无效');
+    transaction(() => {
+      db.prepare(`INSERT INTO exhibitions VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,details=excluded.details,updated_at=excluded.updated_at`).run(id, name, serialized, now, now);
+      if (refs !== undefined) {
+        db.prepare('DELETE FROM exhibition_images WHERE exhibition_id=?').run(id);
+        const insert = db.prepare('INSERT INTO exhibition_images VALUES(?,?,?,?)');
+        refs.forEach((ref, position) => insert.run(id, ref.id, ref.role, position));
+      }
+    });
     return exhibition(db.prepare('SELECT * FROM exhibitions WHERE id=?').get(id));
   },
   listArticles() { return db.prepare('SELECT * FROM articles ORDER BY updated_at DESC').all().map(article); },
