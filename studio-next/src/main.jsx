@@ -282,17 +282,27 @@ function Browser({ mode, onWorkspaceOnly, onBrowserOnly, onSplit, openRequest, o
 }
 function App() {
   const [mode, setMode] = useState('split');
-  const [width, setWidth] = useState(480);
+  const [width, setWidth] = useState(() => {
+    try {
+      const saved = Number(localStorage.getItem('workspace-width'));
+      return Number.isFinite(saved) && saved >= 330 && saved <= 10000 ? saved : 480;
+    } catch { return 480; }
+  });
   const [openRequest, setOpenRequest] = useState(null);
   const openHandled = useCallback(id => setOpenRequest(current => current?.id === id ? null : current), []);
   const shell = useRef(null);
   const drag = useRef(null);
+  useEffect(() => {
+    const timer = setTimeout(() => { try { localStorage.setItem('workspace-width', String(width)); } catch {} }, 250);
+    return () => clearTimeout(timer);
+  }, [width]);
+  function adjustWidth(value) { return Math.max(330, Math.min(Math.max(330, shell.current.clientWidth - 427), value)); }
   function startDrag(event) { event.currentTarget.setPointerCapture(event.pointerId); drag.current = event.pointerId; }
-  function moveDrag(event) { if (drag.current !== event.pointerId || !shell.current) return; const r = shell.current.getBoundingClientRect(); setWidth(Math.max(330, Math.min(r.width - 420, event.clientX - r.left))); }
+  function moveDrag(event) { if (drag.current !== event.pointerId || !shell.current) return; const r = shell.current.getBoundingClientRect(); setWidth(adjustWidth(event.clientX - r.left)); }
   function endDrag() { drag.current = null; }
   return <div className="app" ref={shell}>
-    <div className="workspace-wrap" style={{ display: mode === 'browser' ? 'none' : undefined, width: mode === 'workspace' ? '100%' : `min(${width}px, calc(100% - 420px))` }}><Workspace onFull={() => setMode('workspace')} onCollapse={() => setMode('browser')} onOpenPublisher={() => { setMode('split'); setOpenRequest({ id: Date.now(), url: 'https://baijiahao.baidu.com/builder/rc/edit?type=news&is_from_cms=1' }); }} onOpenHistory={() => { setMode('split'); setOpenRequest({ id: Date.now(), url: 'https://baijiahao.baidu.com/builder/rc/content' }); }} showSplit={mode === 'split'}/>{mode === 'workspace' && <button className="restore-workspace" title="恢复双栏" aria-label="恢复双栏" onClick={() => setMode('split')}><LayoutPanelLeft size={17}/></button>}</div>
-    {mode === 'split' && <div className="splitter" role="separator" aria-label="调整区域宽度" aria-orientation="vertical" tabIndex={0} onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag} onKeyDown={event => { if (event.key === 'ArrowLeft') setWidth(w => Math.max(330, w - 20)); if (event.key === 'ArrowRight') setWidth(w => Math.min(shell.current.clientWidth - 420, w + 20)); }}><span/></div>}
+    <div className="workspace-wrap" style={{ display: mode === 'browser' ? 'none' : undefined, width: mode === 'workspace' ? '100%' : `min(${width}px, calc(100% - 427px))` }}><Workspace onFull={() => setMode('workspace')} onCollapse={() => setMode('browser')} onOpenPublisher={() => { setMode('split'); setOpenRequest({ id: Date.now(), url: 'https://baijiahao.baidu.com/builder/rc/edit?type=news&is_from_cms=1' }); }} onOpenHistory={() => { setMode('split'); setOpenRequest({ id: Date.now(), url: 'https://baijiahao.baidu.com/builder/rc/content' }); }} showSplit={mode === 'split'}/>{mode === 'workspace' && <button className="restore-workspace" title="恢复双栏" aria-label="恢复双栏" onClick={() => setMode('split')}><LayoutPanelLeft size={17}/></button>}</div>
+    {mode === 'split' && <div className="splitter" role="separator" aria-label="调整区域宽度" aria-orientation="vertical" tabIndex={0} onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag} onKeyDown={event => { if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return; event.preventDefault(); setWidth(w => adjustWidth(Math.min(w, shell.current.clientWidth - 427) + (event.key === 'ArrowLeft' ? -20 : 20))); }}><span/></div>}
     {mode !== 'workspace' && <Browser mode={mode} openRequest={openRequest} onOpenHandled={openHandled} onWorkspaceOnly={() => setMode('workspace')} onBrowserOnly={() => setMode('browser')} onSplit={() => setMode('split')}/>}
   </div>;
 }
