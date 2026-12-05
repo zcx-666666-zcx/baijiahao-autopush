@@ -26,6 +26,7 @@ let nextRequest = 0;
 const pending = new Map();
 let pageBounds = { x: 0, y: 0, width: 0, height: 0 };
 let browserPanelOpen = false;
+let visibleTab = null;
 let agentControl = null;
 let agentControlBusy = false;
 let agentWriteBusy = false;
@@ -166,10 +167,20 @@ function layout() {
   const y = Math.max(0, Math.min(height, Math.round(pageBounds.y)));
   const w = Math.max(0, Math.min(width - x, Math.round(pageBounds.width)));
   const h = Math.max(0, Math.min(height - y, Math.round(pageBounds.height)));
-  for (const tab of tabs.values()) {
-    tab.view.setBounds({ x, y, width: w, height: h });
-    tab.view.setVisible(tab.id === currentTab && !browserPanelOpen && w > 0 && h > 0);
+  const next = !browserPanelOpen && w > 0 && h > 0 ? tabs.get(currentTab) : undefined;
+  if (visibleTab && visibleTab !== next) {
+    visibleTab.view.setVisible(false);
+    visibleTab = null;
   }
+  if (!next) return;
+  const previous = next.bounds;
+  if (!previous || previous.x !== x || previous.y !== y || previous.width !== w || previous.height !== h) {
+    next.bounds = { x, y, width: w, height: h };
+    next.view.setBounds(next.bounds);
+  }
+  if (visibleTab === next) return;
+  next.view.setVisible(true);
+  visibleTab = next;
 }
 async function addTab(address = '') {
   if (tabs.size >= 24) throw new Error('标签页数量已达上限');
@@ -178,6 +189,7 @@ async function addTab(address = '') {
   const web = view.webContents;
   const tab = { id, view, documentVersion: 0 };
   tabs.set(id, tab);
+  view.setVisible(false);
   mainWindow.contentView.addChildView(view);
   currentTab = id;
   web.setWindowOpenHandler(({ url }) => { if (validWebUrl(url)) void addTab(url); return { action: 'deny' }; });
@@ -204,6 +216,7 @@ async function browserCommand(action, value) {
     case 'close': {
       const closing = tabs.get(value);
       if (!closing) break;
+      if (visibleTab === closing) visibleTab = null;
       tabs.delete(value); mainWindow.contentView.removeChildView(closing.view); closing.view.webContents.close();
       if (!tabs.size) return addTab();
       if (currentTab === value) currentTab = [...tabs.keys()].at(-1);
@@ -938,7 +951,7 @@ app.whenReady().then(async () => {
   });
   const generation = createGeneration({ directory: path.join(app.getPath('userData'), 'workspace'), safeStorage });
   ipcMain.handle('studio:model', (event, action, payload) => {
-    if (!trusted(event) || !['settings', 'save', 'generate'].includes(action)) throw new Error('操作不可用');
+    if (!trusted(event) || !['settings', 'save', 'generate', 'test'].includes(action)) throw new Error('操作不可用');
     return generation[action](payload);
   });
   const updates = createUpdater({

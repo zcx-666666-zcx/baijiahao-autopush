@@ -7,7 +7,8 @@ module.exports = {
   files: ['dist/**/*', 'electron/**/*', 'package.json'],
   forceCodeSigning: true,
   publish: [{ provider: 'generic', url: 'https://zhanhui.cloud/baijiahao/studio-updates/' }],
+  executableName: 'Zhanhui-Studio',
   win: { target: ['nsis'], verifyUpdateCodeSignature: true },
-  nsis: { oneClick: false, allowToChangeInstallationDirectory: true },
+  nsis: { oneClick: false, allowToChangeInstallationDirectory: true, artifactName: 'Zhanhui-Studio-${version}-win.${ext}' },
   mac: { target: ['dmg', 'zip'], category: 'public.app-category.productivity' }
 };
