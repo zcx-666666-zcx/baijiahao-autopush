@@ -78,6 +78,22 @@ db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=50
     attempt_id TEXT PRIMARY KEY REFERENCES publication_confirmations(attempt_id),
     verified_at TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS publication_archives (
+    attempt_id TEXT PRIMARY KEY REFERENCES publication_public_checks(attempt_id),
+    fingerprint TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
+    archived_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS publication_archive_assets (
+    digest TEXT PRIMARY KEY,
+    extension TEXT NOT NULL,
+    bytes BLOB NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS publication_archive_images (
+    attempt_id TEXT NOT NULL REFERENCES publication_archives(attempt_id),
+    position INTEGER NOT NULL CHECK(position BETWEEN 1 AND 4),
+    digest TEXT NOT NULL REFERENCES publication_archive_assets(digest),
+    PRIMARY KEY(attempt_id, position)
+  );
 `);
 
 const timestamp = () => new Date().toISOString();
@@ -173,6 +189,8 @@ const operations = {
       CASE
         WHEN EXISTS(SELECT 1 FROM publication_attempts p WHERE p.article_id=a.id AND p.state IN ('unknown','submitting')) THEN 'unknown'
         WHEN EXISTS(SELECT 1 FROM publication_attempts p WHERE p.article_id=a.id AND p.state='preparing') THEN 'preparing'
+        WHEN EXISTS(SELECT 1 FROM publication_attempts p JOIN publication_archives ar ON ar.attempt_id=p.id WHERE p.article_id=a.id) THEN 'archived'
+        WHEN EXISTS(SELECT 1 FROM publication_attempts p JOIN publication_public_checks v ON v.attempt_id=p.id WHERE p.article_id=a.id) THEN 'public_verified'
         WHEN EXISTS(SELECT 1 FROM publication_attempts p WHERE p.article_id=a.id AND p.state='confirmed') THEN 'confirmed'
         ELSE NULL
       END AS publication_state
@@ -273,10 +291,11 @@ const operations = {
     const attempts = db.prepare(`SELECT p.id,p.state,p.created_at,p.updated_at,substr(p.account_id,-8) AS account_suffix,p.evidence,
       r.outcome AS resolution,r.notes AS resolution_notes,r.resolved_at,
       c.work_id AS confirmed_work_id,c.platform_status AS confirmed_platform_status,
-      c.notes AS confirmation_notes,c.confirmed_at,v.verified_at AS public_verified_at
+      c.notes AS confirmation_notes,c.confirmed_at,v.verified_at AS public_verified_at,ar.archived_at
       FROM publication_attempts p LEFT JOIN publication_resolutions r ON r.attempt_id=p.id
       LEFT JOIN publication_confirmations c ON c.attempt_id=p.id
       LEFT JOIN publication_public_checks v ON v.attempt_id=p.id
+      LEFT JOIN publication_archives ar ON ar.attempt_id=p.id
       WHERE p.article_id=? ORDER BY p.created_at DESC LIMIT 20`).all(id).map(({ evidence, ...attempt }) => {
         let submission = null;
         try {
@@ -367,6 +386,46 @@ const operations = {
       const verifiedAt = timestamp();
       db.prepare('INSERT INTO publication_public_checks(attempt_id,verified_at) VALUES(?,?)').run(input.attemptId, verifiedAt);
       return { verifiedAt };
+    });
+  },
+  archivePublication(input) {
+    return transaction(() => {
+      const record = db.prepare(`SELECT p.fingerprint,ar.archived_at
+        FROM publication_attempts p
+        JOIN publication_public_checks v ON v.attempt_id=p.id
+        LEFT JOIN publication_archives ar ON ar.attempt_id=p.id
+        WHERE p.id=? AND p.article_id=? AND p.state='confirmed'`).get(input.attemptId, input.articleId);
+      if (!record) throw new Error('请先完成公开页面核验');
+      if (record.archived_at) return { archivedAt: record.archived_at };
+      const item = checkedPublicationArticle(input.articleId, record.fingerprint);
+      if (item.imageIds.length !== 4) throw new Error('归档稿件须有四张正文图');
+
+      const archivedAt = timestamp();
+      db.prepare('INSERT INTO publication_archives VALUES(?,?,?,?,?)')
+        .run(input.attemptId, record.fingerprint, item.title, item.body, archivedAt);
+      const findImage = db.prepare('SELECT digest,extension,size FROM images WHERE id=?');
+      const saveAsset = db.prepare('INSERT INTO publication_archive_assets VALUES(?,?,?) ON CONFLICT(digest) DO NOTHING');
+      const getAsset = db.prepare('SELECT extension, bytes FROM publication_archive_assets WHERE digest=?');
+      const saveImage = db.prepare('INSERT INTO publication_archive_images VALUES(?,?,?)');
+      for (const [index, id] of item.imageIds.entries()) {
+        const image = findImage.get(id);
+        if (!image || !/^[a-f0-9]{64}$/.test(image.digest) || !['.png', '.jpg', '.webp'].includes(image.extension)) {
+          throw new Error(`第 ${index + 1} 张归档图片记录无效`);
+        }
+        let bytes;
+        try { bytes = fs.readFileSync(path.join(imageDirectory, image.digest + image.extension)); }
+        catch { throw new Error(`第 ${index + 1} 张归档图片无法读取`); }
+        if (bytes.length !== image.size || createHash('sha256').update(bytes).digest('hex') !== image.digest) {
+          throw new Error(`第 ${index + 1} 张归档图片完整性校验失败`);
+        }
+        saveAsset.run(image.digest, image.extension, bytes);
+        const archived = getAsset.get(image.digest);
+        if (archived.extension !== image.extension || !bytes.equals(Buffer.from(archived.bytes))) {
+          throw new Error(`第 ${index + 1} 张已归档素材完整性校验失败`);
+        }
+        saveImage.run(input.attemptId, index + 1, image.digest);
+      }
+      return { archivedAt };
     });
   },
   beginPublication(input) {

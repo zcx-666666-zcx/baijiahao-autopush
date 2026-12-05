@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('studio', Object.freeze({
   resolveNotPublished: (articleId, attemptId, notes) => ipcRenderer.invoke('studio:publication-resolve-not-published', articleId, attemptId, notes),
   resolveSubmitted: (articleId, attemptId, workId, platformStatus, notes) => ipcRenderer.invoke('studio:publication-resolve-submitted', articleId, attemptId, workId, platformStatus, notes),
   verifyPublicPublication: (articleId, attemptId) => ipcRenderer.invoke('studio:publication-verify-public', articleId, attemptId),
+  archivePublication: (articleId, attemptId) => ipcRenderer.invoke('studio:publication-archive', articleId, attemptId),
   publicationPrepare: (action, id) => ipcRenderer.invoke('studio:publication-prepare', action, id),
   selectPublicationImage: (id, index, kind) => ipcRenderer.invoke('studio:select-publication-image', id, index, kind),
   openBodyImage: (id, index) => ipcRenderer.invoke('studio:open-body-image', id, index),

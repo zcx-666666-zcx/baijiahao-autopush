@@ -18,7 +18,10 @@ const fields = [
 ];
 const blankExhibition = () => ({ name: '', details: Object.fromEntries(fields.map(([key]) => [key, ''])), imageRefs: [] });
 const blankArticle = () => ({ title: '', body: '', exhibitionId: '', imageIds: [] });
-const attemptLabels = { preparing: '准备中', submitting: '提交中', unknown: '结果待核实', confirmed: '已核对提交', cancelled: '已结束' };
+const attemptLabels = {
+  preparing: '准备中', submitting: '提交中', unknown: '结果待核实', confirmed: '已核对提交',
+  public_verified: '已核验 · 待归档', archived: '已归档', cancelled: '已结束'
+};
 const platformStatusLabels = { submitted: '待发布', review: '审核中', published: '已发布' };
 const attemptTime = value => { const date = new Date(value); return Number.isNaN(date.valueOf()) ? '时间不可用' : date.toLocaleString('zh-CN', { hour12: false }); };
 const automationLabels = { running: '进行中', success: '已完成', error: '未完成', idle: '已停止', pending: '待核实' };
@@ -30,6 +33,7 @@ const submitDispatchLabels = {
 const automationSteps = {
   start: '开始准备', text: '填写标题和正文', options: '设置发布选项', inspect: '检查页面', submit: '提交', cancel: '结束准备',
   'verify-public': '核验公开页面',
+  'archive-publication': '本机归档',
   'body-image-1': '正文图片 1', 'body-image-2': '正文图片 2', 'body-image-3': '正文图片 3', 'body-image-4': '正文图片 4',
   'cover-image-1': '封面图片 1', 'cover-image-3': '封面图片 2', 'cover-image-4': '封面图片 3'
 };
@@ -210,9 +214,15 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
     });
   };
   const verifyPublicPage = attemptId => void perform(async () => {
-    const { verifiedAt } = await api.verifyPublicPublication(publication.id, attemptId);
+    const { archivedAt, archiveError } = await api.verifyPublicPublication(publication.id, attemptId);
     setPublication(await api.data('publicationPreview', publication.id));
-    setMessage(`已保存公开页面核验记录（${attemptTime(verifiedAt)}）`);
+    setMessage(archivedAt ? '公开页面已核验，原稿与四张图片已归档'
+      : `公开页面已核验，本机归档待处理（${archiveError || '归档未完成'}）`);
+  });
+  const archivePublication = attemptId => void perform(async () => {
+    await api.archivePublication(publication.id, attemptId);
+    setPublication(await api.data('publicationPreview', publication.id));
+    setMessage('原稿与四张图片已归档');
   });
   const disableMedia = () => void perform(async () => {
     setPageInspection(null);
@@ -351,6 +361,12 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
                   <button type="button" className="button secondary" disabled={busy || Boolean(preparation)}
                     onClick={() => verifyPublicPage(attempt.id)}>核验公开页面</button>
                 </div>}
+              {attempt.archived_at && <p>本机已归档 <time dateTime={attempt.archived_at}>{attemptTime(attempt.archived_at)}</time></p>}
+              {attempt.public_verified_at && !attempt.archived_at && <div className="reconcile-actions">
+                <span>本机归档待处理</span>
+                <button type="button" className="button secondary" disabled={busy || Boolean(preparation)}
+                  onClick={() => archivePublication(attempt.id)}>重试本机归档</button>
+              </div>}
             </>}
             <p>{attempt.confirmed_work_id ? attempt.confirmation_notes : attempt.resolution_notes}</p>
             <small>{attemptTime(attempt.confirmed_at || attempt.resolved_at)}</small>

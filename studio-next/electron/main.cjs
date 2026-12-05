@@ -867,13 +867,29 @@ app.whenReady().then(async () => {
     if (resolvingHistory || preparation || preparationBusy) throw new Error('请先完成当前发布或核对操作');
     resolvingHistory = true;
     try {
-      return await reportAutomation('verify-public', '正在核验公开页面', async () => {
-        const input = { articleId, attemptId };
+      const input = { articleId, attemptId };
+      const verified = await reportAutomation('verify-public', '正在核验公开页面', async () => {
         const confirmation = await db('getPublicCheck', input);
         if (confirmation.verifiedAt) return { verifiedAt: confirmation.verifiedAt };
         const evidence = await verifyPublicArticle(confirmation);
         return db('recordPublicCheck', { ...input, workId: evidence.workId });
       }, '已保存公开页面核验时间');
+      try {
+        const archived = await reportAutomation('archive-publication', '正在归档原稿与图片',
+          () => db('archivePublication', input), '本机归档已保存');
+        return { ...verified, ...archived };
+      } catch (error) {
+        return { ...verified, archiveError: error.message };
+      }
+    } finally { resolvingHistory = false; }
+  });
+  ipcMain.handle('studio:publication-archive', async (event, articleId, attemptId) => {
+    if (!trusted(event) || typeof articleId !== 'string' || typeof attemptId !== 'string' || articleId.length > 128 || attemptId.length > 128) throw new Error('操作不可用');
+    if (resolvingHistory || preparation || preparationBusy) throw new Error('请先完成当前发布或核对操作');
+    resolvingHistory = true;
+    try {
+      return await reportAutomation('archive-publication', '正在归档原稿与图片',
+        () => db('archivePublication', { articleId, attemptId }), '本机归档已保存');
     } finally { resolvingHistory = false; }
   });
   ipcMain.handle('studio:publication-prepare', (event, action, articleId) => {
