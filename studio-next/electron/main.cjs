@@ -7,7 +7,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { createGeneration } = require('./generation.cjs');
-const { autoUpdater } = require('electron-updater');
 const { createUpdater } = require('./updater.cjs');
 const { startAgentControl } = require('./agent-control.cjs');
 const { verifyPublicArticle } = require('./publication-public-check.cjs');
@@ -1290,7 +1289,7 @@ app.whenReady().then(async () => {
     return generation[action](payload);
   });
   const updates = createUpdater({
-    app, autoUpdater,
+    app,
     publish: value => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('studio:update-state', value); },
     assertCanInstall: () => {
       if (workStatus.unsaved) throw new Error('请先保存或关闭正在编辑的内容，再安装更新');
