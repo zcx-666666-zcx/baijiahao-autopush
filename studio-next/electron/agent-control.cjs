@@ -19,7 +19,7 @@ function isBaijiahao(value) {
 }
 function codeValue(value) { return JSON.stringify(value).replace(/</g, '\\u003c'); }
 
-async function startAgentControl({ directory, getTabs, getActive, navigate, isBusy, acquireWrite, onActivity = () => {} }) {
+async function startAgentControl({ directory, getTabs, getActive, navigate, isBusy, acquireWrite, homeUrl, onActivity = () => {} }) {
   const secret = randomBytes(32).toString('hex');
   const nonce = randomBytes(16).toString('hex');
   const endpoint = process.platform === 'win32' ? `\\\\.\\pipe\\zhanhui-studio-${nonce}` : path.join(os.tmpdir(), `zhy-${nonce.slice(0, 16)}.sock`);
@@ -61,31 +61,35 @@ async function startAgentControl({ directory, getTabs, getActive, navigate, isBu
   });
   server.on('error', () => {});
 
-  function getTab(id) {
+  function isHome(value) { return typeof homeUrl === 'string' && homeUrl.startsWith('file:') && value === homeUrl; }
+  function getTab(id, allowHome = false) {
     if (typeof id !== 'string' || id.length > 128) throw new Error('标签页无效');
     const tab = getTabs().find(item => item.id === id);
     if (!tab || tab.id !== getActive() || tab.view.webContents.isDestroyed()) throw new Error('请先切换到目标标签页');
-    if (!isWebUrl(tab.view.webContents.getURL())) throw new Error('只支持普通网页');
+    const url = tab.view.webContents.getURL();
+    if (!isWebUrl(url) && !(allowHome && isHome(url))) throw new Error('只支持普通网页');
     return tab;
   }
-  function check(tab, version) {
-    if (closed || getActive() !== tab.id || tab.documentVersion !== version || tab.view.webContents.isDestroyed() || !isWebUrl(tab.view.webContents.getURL())) throw new Error('页面已切换，请重新读取');
+  function check(tab, version, allowHome = false) {
+    if (closed || getActive() !== tab.id || tab.documentVersion !== version || tab.view.webContents.isDestroyed()) throw new Error('页面已切换，请重新读取');
+    const url = tab.view.webContents.getURL();
+    if (!isWebUrl(url) && !(allowHome && isHome(url))) throw new Error('页面已切换，请重新读取');
   }
   async function handle(request) {
     if (closed) throw new Error('控制通道已关闭');
     if (request.action === 'list') {
-      return getTabs().filter(tab => !tab.view.webContents.isDestroyed() && isWebUrl(tab.view.webContents.getURL())).map(tab => ({ id: tab.id, active: tab.id === getActive(), title: tab.view.webContents.getTitle().slice(0, 200), url: tab.view.webContents.getURL() }));
+      return getTabs().filter(tab => !tab.view.webContents.isDestroyed() && (isWebUrl(tab.view.webContents.getURL()) || isHome(tab.view.webContents.getURL()))).map(tab => ({ id: tab.id, active: tab.id === getActive(), title: tab.view.webContents.getTitle().slice(0, 200), url: isHome(tab.view.webContents.getURL()) ? '' : tab.view.webContents.getURL() }));
     }
-    const tab = getTab(request.tabId), web = tab.view.webContents, version = tab.documentVersion;
+    const tab = getTab(request.tabId, request.action === 'navigate'), web = tab.view.webContents, version = tab.documentVersion;
     if (request.action === 'navigate') {
       if (isBusy()) throw new Error('发布准备进行中，暂不能通过控制通道操作');
       if (typeof request.url !== 'string' || request.url.length > 4096 || !isWebUrl(request.url)) throw new Error('网址无效');
-      check(tab, version);
+      check(tab, version, true);
       if (typeof acquireWrite !== 'function') throw new Error('页面写入保护不可用');
       const release = acquireWrite();
       if (typeof release !== 'function') throw new Error('页面写入保护不可用');
       try {
-        check(tab, version);
+        check(tab, version, true);
         await navigate(tab.id, request.url);
       } finally { release(); }
       return { accepted: true };

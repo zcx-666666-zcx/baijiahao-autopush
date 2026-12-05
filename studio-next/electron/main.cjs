@@ -428,6 +428,7 @@ async function inspectPreparedPage(articleId, alreadyLocked = false, articleSnap
       const titleMatches = normalize(titles[0].innerText) === normalize(expected.title);
       const textMatches = blocks.length === expected.paragraphs.length && blocks.every((element, index) => ['P','DIV'].includes(element.tagName) && normalize(element.innerText) === normalize(expected.paragraphs[index]));
       const images = [...body.querySelectorAll('img')];
+      const bodyImagesLoaded = images.length === 4 && images.every(image => image.complete && image.naturalWidth > 0 && image.naturalHeight > 0);
       const after = (first, second) => Boolean(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING);
       const positions = [[0,1],[0,1],[1,2],[2,3]];
       const imagePositionsMatch = blocks.length === 4 && images.length === 4 && images.every((image, index) => {
@@ -439,14 +440,18 @@ async function inspectPreparedPage(articleId, alreadyLocked = false, articleSnap
       const lists = coverSection ? [...coverSection.children].filter(element => [...element.classList].some(name => /^FeEditorApp-.*-three$/.test(name))) : [];
       const slots = lists.length === 1 && visible(lists[0]) ? [...lists[0].children].filter(visible) : [];
       const emptyCovers = cover?.checked && slots.length === 3 ? slots.filter(slot => [...slot.querySelectorAll('div')].some(node => visible(node) && node.children.length === 0 && node.textContent.trim() === '选择封面')).length : null;
+      const coversLoaded = cover?.checked && slots.length === 3 && slots.every(slot => {
+        const previews = [...slot.querySelectorAll('img')].filter(visible);
+        return previews.length === 1 && previews[0].complete && previews[0].naturalWidth > 0 && previews[0].naturalHeight > 0;
+      });
       const optionState = selector => {
         const labels = [...document.querySelectorAll(selector)].map(node => node.closest('label')).filter(visible);
         if (labels.length !== 1) return null;
         const boxes = labels[0].querySelectorAll('input[type="checkbox"]');
         return boxes.length === 1 && !boxes[0].disabled ? boxes[0].checked : null;
       };
-      return {titleMatches, textMatches, paragraphs: blocks.length, images: images.length, imagePositionsMatch,
-        threeCovers: cover && visible(cover.closest('label')) ? cover.checked : null, emptyCovers,
+      return {titleMatches, textMatches, paragraphs: blocks.length, images: images.length, imagePositionsMatch, bodyImagesLoaded,
+        threeCovers: cover && visible(cover.closest('label')) ? cover.checked : null, emptyCovers, coversLoaded,
         autoVideo: optionState('.ttv'), autoPodcast: optionState('.ai_tts'), aiDeclaration: optionState('.aigc_bjh_status')};
     })()`;
     const result = await current.web.executeJavaScript(source);
@@ -464,7 +469,8 @@ async function submitPreparedPublication(articleId) {
     const page = await inspectPreparedPage(articleId, true, article);
     if (!page.titleMatches || !page.textMatches || page.paragraphs !== 4 || page.images !== 4) throw new Error('标题、正文或图片数量不符合要求，请先核对');
     if (!page.imagePositionsMatch) throw new Error('正文图片位置不符合要求，请先核对');
-    if (page.threeCovers !== true || page.emptyCovers !== 0) throw new Error('请先确认三图封面已填写');
+    if (!page.bodyImagesLoaded) throw new Error('正文图片尚未全部加载，请先核对');
+    if (page.threeCovers !== true || page.emptyCovers !== 0 || !page.coversLoaded) throw new Error('无法确认三张封面图片已加载，请检查页面');
     if (page.autoVideo !== false || page.autoPodcast !== false) throw new Error('请先关闭自动生成视频和播客');
   };
   try {
@@ -778,6 +784,7 @@ app.whenReady().then(async () => {
       if (agentControl) return { active: true, metadata: agentControl.metadata };
       agentControl = await startAgentControl({
         directory: path.join(app.getPath('userData'), 'workspace'),
+        homeUrl: home,
         getTabs: () => [...tabs.values()], getActive: () => currentTab,
         navigate: async (id, url) => { const target = tabs.get(id); if (!target) throw new Error('标签页不存在'); await target.view.webContents.loadURL(toUrl(url)); },
         isBusy: () => Boolean(preparation || preparationBusy || preparingText || selectingImage || openingImage || resolvingHistory),

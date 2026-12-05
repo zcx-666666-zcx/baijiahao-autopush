@@ -299,9 +299,11 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
             <p>标题：{pageInspection.titleMatches ? '与本地一致' : '不一致'}</p>
             <p>正文：{pageInspection.textMatches ? '与本地一致' : '不一致'}（{pageInspection.paragraphs} 段）</p>
             <p>正文图片：{pageInspection.images} 张</p>
+            <p>正文图片加载：{pageInspection.bodyImagesLoaded ? '已加载' : '未完成或无法识别'}</p>
             <p>图片插入位置：{pageInspection.imagePositionsMatch ? '符合段落位置' : '不符合或尚未完成'}</p>
             <p>三图模式：{pageInspection.threeCovers === null ? '无法识别' : pageInspection.threeCovers ? '已选择' : '未选择'}</p>
             <p>空封面占位：{pageInspection.emptyCovers === null ? '无法识别' : `${pageInspection.emptyCovers} 个`}</p>
+            <p>封面图片加载：{pageInspection.coversLoaded ? '已加载' : '未完成或无法识别'}</p>
             <p>自动生成视频：{pageInspection.autoVideo === null ? '无法识别' : pageInspection.autoVideo ? '开启' : '关闭'}</p>
             <p>自动生成播客：{pageInspection.autoPodcast === null ? '无法识别' : pageInspection.autoPodcast ? '开启' : '关闭'}</p>
             <p>AI 内容声明：{pageInspection.aiDeclaration === null ? '无法识别' : pageInspection.aiDeclaration ? '已勾选' : '未勾选'}</p>
