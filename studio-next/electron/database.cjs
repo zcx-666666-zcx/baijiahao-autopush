@@ -63,6 +63,11 @@ db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=50
   CREATE TABLE IF NOT EXISTS publication_touches (
     attempt_id TEXT PRIMARY KEY REFERENCES publication_attempts(id), touched_at TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS publication_resolutions (
+    attempt_id TEXT PRIMARY KEY REFERENCES publication_attempts(id),
+    outcome TEXT NOT NULL CHECK(outcome='user_confirmed_not_published'),
+    notes TEXT NOT NULL, resolved_at TEXT NOT NULL
+  );
 `);
 
 const timestamp = () => new Date().toISOString();
@@ -236,7 +241,10 @@ const operations = {
         }
       }
     }
-    const attempts = db.prepare('SELECT id,state,created_at,updated_at,substr(account_id,-8) AS account_suffix FROM publication_attempts WHERE article_id=? ORDER BY created_at DESC LIMIT 20').all(id).map(clean);
+    const attempts = db.prepare(`SELECT p.id,p.state,p.created_at,p.updated_at,substr(p.account_id,-8) AS account_suffix,
+      r.outcome AS resolution,r.notes AS resolution_notes,r.resolved_at
+      FROM publication_attempts p LEFT JOIN publication_resolutions r ON r.attempt_id=p.id
+      WHERE p.article_id=? ORDER BY p.created_at DESC LIMIT 20`).all(id).map(clean);
     const blocked = db.prepare("SELECT DISTINCT state FROM publication_attempts WHERE article_id=? AND state IN ('preparing','submitting','unknown','confirmed')").all(id);
     if (blocked.some(attempt => ['preparing','submitting','unknown'].includes(attempt.state))) warnings.push('存在未结束或结果待核实的发布记录，请先核实');
     if (blocked.some(attempt => attempt.state === 'confirmed')) warnings.push('该文章已有发布成功记录，请勿重复发布');
@@ -270,6 +278,20 @@ const operations = {
     const fingerprint = createHash('sha256').update(JSON.stringify([item.title, item.body, digests])).digest('hex');
     if (fingerprint !== attempt.fingerprint) throw new Error('本机文章与原发布记录不一致，请人工核对');
     return { title: item.title, accountId: attempt.account_id };
+  },
+  resolvePublicationNotPublished(input) {
+    if (!input || typeof input.notes !== 'string' || input.notes.trim().length < 10 || input.notes.length > 500) throw new Error('请填写 10 至 500 字的核对说明');
+    return transaction(() => {
+      const expected = operations.publicationReconciliation(input);
+      if (expected.accountId !== input.accountId) throw new Error('当前账号与发布记录不一致');
+      const item = db.prepare('SELECT state FROM publication_attempts WHERE id=? AND article_id=?').get(input.attemptId, input.articleId);
+      if (!item || item.state !== 'unknown') throw new Error('只能处理结果待核实的记录');
+      const now = timestamp();
+      db.prepare("INSERT INTO publication_resolutions VALUES(?,'user_confirmed_not_published',?,?)").run(input.attemptId, input.notes.trim(), now);
+      const result = db.prepare("UPDATE publication_attempts SET state='cancelled',updated_at=? WHERE id=? AND article_id=? AND state='unknown'").run(now, input.attemptId, input.articleId);
+      if (result.changes !== 1) throw new Error('发布记录已变化，请重新核对');
+      return { state: 'cancelled' };
+    });
   },
   beginPublication(input) {
     if (!input || typeof input.articleId !== 'string' || typeof input.accountId !== 'string' || !/^[a-f0-9]{64}$/.test(input.accountId)) throw new Error('发布账号无法确认');

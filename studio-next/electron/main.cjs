@@ -215,6 +215,28 @@ async function inspectPublicationHistory(articleId, attemptId) {
   if (actual !== expected.accountId) throw new Error('当前百家号账号与发布记录不一致');
   return { loaded: result.loaded === true, candidates: result.results, truncated: result.truncated === true };
 }
+let resolvingHistory = false;
+async function resolveNotPublished(articleId, attemptId, notes) {
+  if (resolvingHistory || preparation || preparationBusy || preparingText || selectingImage || openingImage) throw new Error('正在处理文章，请稍候');
+  if (typeof notes !== 'string' || notes.trim().length < 10 || notes.length > 500) throw new Error('请填写 10 至 500 字的核对说明');
+  resolvingHistory = true;
+  try {
+    const initial = await inspectPublicationHistory(articleId, attemptId);
+    if (!initial.loaded) throw new Error('请先等待百家号作品管理页加载');
+    const expected = await db('publicationReconciliation', { articleId, attemptId });
+    const answer = await dialog.showMessageBox(mainWindow, {
+      type: 'warning', title: '确认未发布',
+      message: '确认这次操作没有提交或发布该文章？',
+      detail: '请先在百家号逐页核对作品、待发布、审核和草稿。仅当前页没有同名文章不能证明未发布。确认后这篇文章才可以重新准备；操作会记录在本机。',
+      buttons: ['继续核对', '已核实未发布'], defaultId: 0, cancelId: 0, noLink: true
+    });
+    if (answer.response !== 1) return { cancelled: true };
+    const checked = await inspectPublicationHistory(articleId, attemptId);
+    if (!checked.loaded) throw new Error('作品管理页面已变化，请重新核对');
+    const result = await db('resolvePublicationNotPublished', { articleId, attemptId, accountId: expected.accountId, notes });
+    return result;
+  } finally { resolvingHistory = false; }
+}
 let preparingText = false;
 let selectingImage = false;
 let openingImage = false;
@@ -230,7 +252,7 @@ async function verifyPreparation(articleId) {
   return current;
 }
 async function startPreparation(articleId) {
-  if (preparation || preparationBusy) throw new Error('已有发布准备，请先结束');
+  if (preparation || preparationBusy || resolvingHistory) throw new Error('已有发布准备或核对操作正在进行');
   preparationBusy = true;
   let attempt;
   try {
@@ -552,6 +574,10 @@ app.whenReady().then(async () => {
   ipcMain.handle('studio:publication-history', (event, articleId, attemptId) => {
     if (!trusted(event) || typeof articleId !== 'string' || typeof attemptId !== 'string' || articleId.length > 128 || attemptId.length > 128) throw new Error('操作不可用');
     return inspectPublicationHistory(articleId, attemptId);
+  });
+  ipcMain.handle('studio:publication-resolve-not-published', (event, articleId, attemptId, notes) => {
+    if (!trusted(event) || typeof articleId !== 'string' || typeof attemptId !== 'string' || articleId.length > 128 || attemptId.length > 128) throw new Error('操作不可用');
+    return resolveNotPublished(articleId, attemptId, notes);
   });
   ipcMain.handle('studio:publication-prepare', (event, action, articleId) => {
     if (!trusted(event) || !['start', 'cancel', 'state', 'inspect', 'disable-media'].includes(action)) throw new Error('操作不可用');
