@@ -21,7 +21,12 @@ const blankArticle = () => ({ title: '', body: '', exhibitionId: '', imageIds: [
 const attemptLabels = { preparing: '准备中', submitting: '提交中', unknown: '结果待核实', confirmed: '已核对提交', cancelled: '已结束' };
 const platformStatusLabels = { submitted: '待发布', review: '审核中', published: '已发布' };
 const attemptTime = value => { const date = new Date(value); return Number.isNaN(date.valueOf()) ? '时间不可用' : date.toLocaleString('zh-CN', { hour12: false }); };
-const automationLabels = { running: '进行中', success: '已完成', error: '未完成', idle: '已停止' };
+const automationLabels = { running: '进行中', success: '已完成', error: '未完成', idle: '已停止', pending: '待核实' };
+const submitDispatchLabels = {
+  sent: '已发出一次点击',
+  uncertain: '点击是否发出待核实',
+  not_sent: '本轮未发出点击'
+};
 const automationSteps = {
   start: '开始准备', text: '填写标题和正文', options: '设置发布选项', inspect: '检查页面', submit: '提交', cancel: '结束准备',
   'verify-public': '核验公开页面',
@@ -175,7 +180,14 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
     setPreparation(null);
     setPageInspection(null);
     setPublication(await api.data('publicationPreview', publication.id));
-    setMessage(`${result.clicked ? '已发出一次点击' : '提交过程未能确认'}，请在百家号核实结果，核实前不要重复提交${result.problem ? `：${result.problem}` : ''}`);
+    if (!result.saved) {
+      setMessage(result.problem);
+    } else if (result.notice) {
+      setMessage(`百家号提示「${result.notice}」，请在作品管理中核对本次作品。`);
+    } else {
+      const dispatch = result.clicked ? 'sent' : result.dispatchStarted ? 'uncertain' : 'not_sent';
+      setMessage(`${submitDispatchLabels[dispatch]}。请核对右侧页面${result.problem ? `（${result.problem}）` : ''}。`);
+    }
   });
   const inspectHistory = attemptId => void perform(async () => {
     setHistoryInspection(null);
@@ -318,6 +330,14 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
         {publication && <section className="publication-preview"><h2>{publication.title}</h2><div className="publication-stats"><span>正文 {publication.paragraphs} 段</span><span>图片 {publication.images} 张</span></div>{publication.warnings.length ? <div className="publication-warning">{publication.warnings.map((warning, index) => <p key={index}>{warning}</p>)}</div> : <p className="publication-ready">本地格式检查通过，请核对事实与图片内容。</p>}<p className="model-note">先打开百家号并登录，再填写标题和正文。百家号可能自动保存草稿；图片、封面和发布仍需核对。</p><div className="form-actions"><button type="button" className="button secondary" disabled={Boolean(preparation)} onClick={onOpenPublisher}>打开百家号</button><button type="button" className="button secondary" disabled={busy} onClick={inspectAccount}>识别账号</button>{!preparation && <button type="button" className="button primary" disabled={busy || publication.warnings.length > 0} onClick={startPreparation}>开始准备</button>}<button type="button" className="button primary" disabled={busy || !preparation || preparation.articleId !== publication.id || publication.warnings.length > 0} onClick={prepareText}>填写标题和正文</button></div>{publicationAccount && <p className="model-note">上次识别的校验码 {publicationAccount.suffix}；请在百家号页面确认账号名称。</p>}<div className="publication-images"><strong>文章图片</strong><p className="model-note">在百家号打开本地图片弹窗后选择图片，并在页面确认上传和插入。</p>{['现场图 1', '联系方式图', '现场图 2', '现场图 3'].map((label, index) => <button type="button" className="button secondary" key={label} disabled={busy || !preparation || preparation.articleId !== publication.id || publication.warnings.length > 0} onClick={() => selectPublicationImage(index, 'body')}>{label}</button>)}</div><div className="publication-images"><strong>三图封面</strong><p className="model-note">在百家号选择三图，依次打开封面弹窗并选择现场图；每张图片需在页面裁剪和确认。</p>{[0, 2, 3].map((index, position) => <button type="button" className="button secondary" key={index} disabled={busy || !preparation || preparation.articleId !== publication.id || publication.warnings.length > 0} onClick={() => selectPublicationImage(index, 'cover')}>封面 {position + 1}</button>)}</div></section>}
         {publication?.aiGenerated && <div className="publication-warning" role="status"><p>这篇文章由本机模型生成。请按文章实际内容核对百家号的 AI 内容声明{pageInspection?.aiDeclaration === true ? '；当前页面已勾选。' : pageInspection?.aiDeclaration === false ? '；当前页面未勾选。' : '；当前声明状态尚未确认。'}</p></div>}
         {publication?.attempts?.length > 0 && <section className="publication-records" aria-label="本机发布记录"><h2>本机发布记录</h2>{publication.attempts.map(attempt => <div key={attempt.id}><div className="publication-record"><span><strong>{attemptLabels[attempt.state] || '状态未知'}</strong><small>账号校验码 {attempt.account_suffix || '不可用'}</small></span><time dateTime={attempt.updated_at}>{attemptTime(attempt.updated_at)}</time></div>{['unknown','submitting'].includes(attempt.state) && <div className="reconcile-actions"><button type="button" className="button secondary" disabled={busy || Boolean(preparation)} onClick={onOpenHistory}>打开作品管理</button><button type="button" className="button secondary" disabled={busy || Boolean(preparation)} onClick={() => inspectHistory(attempt.id)}>核对当前页</button></div>}{historyInspection?.attemptId === attempt.id && <div className="page-inspection" role="status"><p>{historyInspection.loaded ? '检查时当前页完全同名的作品：' : '页面为空或尚未加载，不能确认结果。'}</p>{historyInspection.candidates.map((item, index) => <p key={`${item.id}-${index}`}>作品 ID {item.id}：{item.status}</p>)}{historyInspection.loaded && !historyInspection.candidates.length && <p>检查时当前页没有找到同名作品。</p>}{historyInspection.truncated && <p>仅显示前 10 项。</p>}<p className="model-note">仅检查当时的当前页；同名作品也可能是历史记录。请核对账号、时间及内容，并检查其他页面和草稿。此操作不会更改发布状态。</p></div>}</div>)}{publication.attempts.some(attempt => attempt.state === 'unknown' || attempt.state === 'submitting') && <p className="model-note">请在百家号核实作品和草稿，核实前不要重复发布。</p>}</section>}
+        {publication?.attempts?.some(attempt => attempt.submission) && <section className="publication-records">
+          <h2>提交观察记录</h2>
+          {publication.attempts.filter(attempt => attempt.submission).map(({ id, submission }) => <div className="page-inspection" key={id}>
+            <strong>{submitDispatchLabels[submission.dispatch] ?? '点击状态待核实'}</strong>
+            <p>{submission.notice ? `百家号提示「${submission.notice}」` : '未观察到明确的平台受理提示'}</p>
+            <time dateTime={submission.observedAt}>{attemptTime(submission.observedAt)}</time>
+          </div>)}
+        </section>}
         {resolvedAttempts.length > 0 && <section className="publication-records">
           <h2>人工核对记录</h2>
           {resolvedAttempts.map(attempt => <div className="page-inspection" key={attempt.id}>
@@ -401,10 +421,11 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
             events.findLast(event => event.step === key)?.message.endsWith('位置与加载已核对')
           );
           let status = latest ? '部分执行' : '未执行';
-          if (latest?.phase === 'idle') status = '已停止';
+          if (stage.keys[0] === 'submit' && latest?.message === '已取消提交') status = '已取消';
+          else if (latest?.phase === 'idle') status = '已停止';
+          else if (latest?.phase === 'pending') status = '结果待核实';
           else if (latest?.phase === 'error') status = '未完成';
           else if (latest?.phase === 'running') status = '进行中';
-          else if (stage.keys[0] === 'submit' && latest?.message === '已取消提交') status = '已取消';
           else if (bodyVerified) status = '位置与加载已核对';
           else if (allDone && (isBody || stage.keys[0].startsWith('cover-image'))) status = '等待页面确认';
           else if (allDone) status = stage.keys[0] === 'submit' ? '结果待核实' : '步骤已执行';
@@ -492,7 +513,7 @@ function App() {
   useEffect(() => {
     if (typeof api.onAutomationEvent !== 'function') return undefined;
     return api.onAutomationEvent(event => {
-      if (!event || !['running', 'success', 'error', 'idle'].includes(event.phase)) return;
+      if (!event || !['running', 'success', 'error', 'idle', 'pending'].includes(event.phase)) return;
       const item = { id: ++eventSequence.current, time: new Date().toISOString(), phase: event.phase,
         step: typeof event.step === 'string' ? event.step.slice(0, 120) : '',
         message: typeof event.message === 'string' ? event.message.slice(0, 300) : '',

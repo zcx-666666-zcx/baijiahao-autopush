@@ -508,7 +508,7 @@ async function inspectPreparedPage(articleId, alreadyLocked = false, articleSnap
 async function submitPreparedPublication(articleId) {
   if (preparationBusy || preparingText || selectingImage || openingImage || resolvingHistory) throw new Error('正在处理文章，请稍候');
   preparationBusy = true;
-  let current, marked = false, clicked = false, problem = '';
+  let current, marked = false, dispatchStarted = false, clicked = false, problem = '', notice = null, saved = false;
   const checkPage = async article => {
     const page = await inspectPreparedPage(articleId, true, article);
     if (!page.titleMatches || !page.textMatches || page.paragraphs !== 4 || page.images !== 4) throw new Error('标题、正文或图片数量不符合要求，请先核对');
@@ -554,23 +554,53 @@ async function submitPreparedPublication(articleId) {
     if (tabs.get(currentTab) !== current.tab || current.tab.documentVersion !== current.documentVersion || !Number.isInteger(target?.x) || !Number.isInteger(target?.y)) throw new Error('提交前页面已变化，请先核实');
     await showAutomationPointer(current.web, target.x, target.y, '提交一次');
     await verifyPreparation(articleId);
+    const readNotice = `(() => {
+      if (location.origin !== 'https://baijiahao.baidu.com' || location.pathname !== '/builder/rc/edit') return null;
+      const known = new Set(['提交成功', '发布成功', '已提交审核', '提交审核成功', '文章提交成功', '文章发布成功']);
+      const notices = document.querySelectorAll('[role="alert"], [role="status"], .cheetah-message-notice-content');
+      return [...new Set([...notices].filter(node => node.getClientRects().length && getComputedStyle(node).visibility === 'visible')
+        .map(node => (node.innerText || '').trim().replace(/[。！!]$/, ''))
+        .filter(value => known.has(value)))];
+    })()`;
+    const baseline = await current.web.executeJavaScriptInIsolatedWorld(142003, [{ code: readNotice }]);
+    if (!Array.isArray(baseline)) throw new Error('无法读取提交前页面状态，请重新核对');
     const finalTarget = await current.web.executeJavaScript(buttonTarget);
     if (tabs.get(currentTab) !== current.tab || current.tab.documentVersion !== current.documentVersion || finalTarget?.x !== target.x || finalTarget?.y !== target.y) throw new Error('提交前按钮已变化，请先核实');
+    dispatchStarted = true;
     current.web.sendInputEvent({ type: 'mouseDown', x: target.x, y: target.y, button: 'left', clickCount: 1 });
     current.web.sendInputEvent({ type: 'mouseUp', x: target.x, y: target.y, button: 'left', clickCount: 1 });
     clicked = true;
+    automationEvent('submit', 'running', '已发出一次点击，正在观察平台反馈', current.tab.id);
+    const sameDocument = () => !current.web.isDestroyed() && current.tab.documentVersion === current.documentVersion;
+    const deadline = Date.now() + 6_000;
+    while (sameDocument() && Date.now() < deadline) {
+      const notices = await Promise.race([
+        current.web.executeJavaScriptInIsolatedWorld(142003, [{ code: readNotice }]),
+        wait(Math.max(0, deadline - Date.now())).then(() => null)
+      ]);
+      if (!sameDocument() || !Array.isArray(notices)) break;
+      notice = notices.find(value => !baseline.includes(value)) ?? null;
+      if (notice) break;
+      await wait(200);
+    }
   } catch (error) {
     if (!marked) throw error;
     problem = error.message || '提交过程被中断';
   } finally {
     if (marked) {
-      try { await db('finishPublication', { id: current.id, state: 'unknown' }); }
+      try {
+        await db('finishPublication', { id: current.id, state: 'unknown', submission: {
+          dispatch: clicked ? 'sent' : dispatchStarted ? 'uncertain' : 'not_sent',
+          notice
+        } });
+        saved = true;
+      }
       catch { problem = '本地待核实记录未能更新，请重启应用后核对'; }
       preparation = null;
     }
     preparationBusy = false;
   }
-  return { state: 'unknown', clicked, problem };
+  return { state: 'unknown', clicked, dispatchStarted, notice, saved, problem };
 }
 async function disableAutomaticMedia(articleId) {
   if (preparationBusy || preparingText || selectingImage || openingImage) throw new Error('正在处理文章，请稍候');
@@ -868,7 +898,11 @@ app.whenReady().then(async () => {
     }
     if (action === 'submit') {
       if (typeof articleId !== 'string' || articleId.length > 128) throw new Error('操作不可用');
-      return reportAutomation('submit', '提交前核对', () => submitPreparedPublication(articleId), result => result.cancelled ? '已取消提交' : '结果待核实，请勿重复提交');
+      return reportAutomation('submit', '提交前核对', () => submitPreparedPublication(articleId), result => {
+        if (result.cancelled) return '已取消提交';
+        if (!result.saved) return result.problem;
+        return result.notice ? `平台提示「${result.notice}」，作品待核实` : '结果待核实，请勿重复提交';
+      }, result => result.cancelled ? 'idle' : result.saved ? 'pending' : 'error');
     }
     if (action === 'start') {
       if (typeof articleId !== 'string' || articleId.length > 128) throw new Error('操作不可用');

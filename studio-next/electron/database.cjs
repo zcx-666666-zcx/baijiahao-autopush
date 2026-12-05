@@ -270,14 +270,21 @@ const operations = {
         }
       }
     }
-    const attempts = db.prepare(`SELECT p.id,p.state,p.created_at,p.updated_at,substr(p.account_id,-8) AS account_suffix,
+    const attempts = db.prepare(`SELECT p.id,p.state,p.created_at,p.updated_at,substr(p.account_id,-8) AS account_suffix,p.evidence,
       r.outcome AS resolution,r.notes AS resolution_notes,r.resolved_at,
       c.work_id AS confirmed_work_id,c.platform_status AS confirmed_platform_status,
       c.notes AS confirmation_notes,c.confirmed_at,v.verified_at AS public_verified_at
       FROM publication_attempts p LEFT JOIN publication_resolutions r ON r.attempt_id=p.id
       LEFT JOIN publication_confirmations c ON c.attempt_id=p.id
       LEFT JOIN publication_public_checks v ON v.attempt_id=p.id
-      WHERE p.article_id=? ORDER BY p.created_at DESC LIMIT 20`).all(id).map(clean);
+      WHERE p.article_id=? ORDER BY p.created_at DESC LIMIT 20`).all(id).map(({ evidence, ...attempt }) => {
+        let submission = null;
+        try {
+          const parsed = JSON.parse(evidence || 'null');
+          if (parsed?.kind === 'submit_observation') submission = parsed;
+        } catch {}
+        return { ...attempt, submission };
+      });
     const blocked = db.prepare("SELECT DISTINCT state FROM publication_attempts WHERE article_id=? AND state IN ('preparing','submitting','unknown','confirmed')").all(id);
     if (blocked.some(attempt => ['preparing','submitting','unknown'].includes(attempt.state))) warnings.push('存在未结束或结果待核实的发布记录，请先核实');
     if (blocked.some(attempt => attempt.state === 'confirmed')) warnings.push('该文章已有人工确认的提交记录，请勿重复发布');
@@ -435,7 +442,14 @@ const operations = {
         db.prepare('UPDATE publication_attempts SET state=?,updated_at=? WHERE id=?').run(touched ? 'unknown' : 'cancelled', timestamp(), item.id);
         return { state: touched ? 'unknown' : 'cancelled' };
       } else if (input.state === 'unknown' && item.state === 'submitting') {
-        db.prepare("UPDATE publication_attempts SET state='unknown',updated_at=? WHERE id=?").run(timestamp(), item.id);
+        const { dispatch, notice } = input.submission ?? {};
+        if (!['sent', 'uncertain', 'not_sent'].includes(dispatch) ||
+            (notice !== null && (dispatch !== 'sent' || typeof notice !== 'string' || !notice || notice.length > 40))) {
+          throw new Error('提交观察记录无效');
+        }
+        const now = timestamp();
+        const evidence = JSON.stringify({ kind: 'submit_observation', dispatch, notice, observedAt: now });
+        db.prepare("UPDATE publication_attempts SET state='unknown',updated_at=?,evidence=? WHERE id=?").run(now, evidence, item.id);
       } else throw new Error('发布状态转换无效');
       return { state: input.state };
     });
