@@ -369,6 +369,10 @@ async function inspectPreparedPage(articleId) {
       const titleMatches = normalize(titles[0].innerText) === normalize(expected.title);
       const textMatches = blocks.length === expected.paragraphs.length && blocks.every((element, index) => ['P','DIV'].includes(element.tagName) && normalize(element.innerText) === normalize(expected.paragraphs[index]));
       const cover = document.querySelector('input[name="cover"][value="three"]');
+      const coverSection = cover?.closest('.cover-radio-group')?.parentElement;
+      const lists = coverSection ? [...coverSection.children].filter(element => [...element.classList].some(name => /^FeEditorApp-.*-three$/.test(name))) : [];
+      const slots = lists.length === 1 && visible(lists[0]) ? [...lists[0].children].filter(visible) : [];
+      const emptyCovers = cover?.checked && slots.length === 3 ? slots.filter(slot => [...slot.querySelectorAll('div')].some(node => visible(node) && node.children.length === 0 && node.textContent.trim() === '选择封面')).length : null;
       const optionState = selector => {
         const labels = [...document.querySelectorAll(selector)].map(node => node.closest('label')).filter(visible);
         if (labels.length !== 1) return null;
@@ -376,7 +380,7 @@ async function inspectPreparedPage(articleId) {
         return boxes.length === 1 && !boxes[0].disabled ? boxes[0].checked : null;
       };
       return {titleMatches, textMatches, paragraphs: blocks.length, images: body.querySelectorAll('img').length,
-        threeCovers: cover && visible(cover.closest('label')) ? cover.checked : null,
+        threeCovers: cover && visible(cover.closest('label')) ? cover.checked : null, emptyCovers,
         autoVideo: optionState('.ttv'), autoPodcast: optionState('.ai_tts'), aiDeclaration: optionState('.aigc_bjh_status')};
     })()`;
     const result = await current.web.executeJavaScript(source);
