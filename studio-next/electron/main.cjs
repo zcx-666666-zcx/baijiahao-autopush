@@ -196,6 +196,10 @@ async function inspectPublicationHistory(articleId, attemptId) {
     if (location.origin !== 'https://baijiahao.baidu.com' || location.pathname !== '/builder/rc/content') return {error:'页面已切换'};
     if (typeof window.user_id !== 'string' || !/^[a-zA-Z0-9_-]{16,128}$/.test(window.user_id)) return {error:'无法识别当前账号'};
     const rows = [...document.querySelectorAll('.client_pages_content_v2_components_articleItem')];
+    const visible = element => !!element && element.getClientRects().length > 0;
+    const totals = [...document.querySelectorAll('.client_pages_content_v2_components_search .total')].filter(visible);
+    const empty = [...document.querySelectorAll('.cheetah-empty .cheetah-empty-description')].filter(element => visible(element) && element.textContent.trim() === '暂无数据');
+    const emptyLoaded = rows.length === 0 && totals.length === 1 && totals[0].textContent.replace(/\\s/g, '') === '共0篇' && empty.length === 1;
     const title = ${JSON.stringify(expected.title).replace(/</g, '\\u003c')};
     const results = [];
     for (const row of rows) {
@@ -208,7 +212,7 @@ async function inspectPublicationHistory(articleId, attemptId) {
       const statuses = ['已发布','待发布','审核中','未通过','已撤回','草稿'].filter(value => text.includes(value));
       results.push({ id: url.searchParams.get('id'), status: statuses.length === 1 ? statuses[0] : '状态待核实' });
     }
-    return { userId: window.user_id, loaded: rows.length > 0, results: results.slice(0,10), truncated: results.length > 10 };
+    return { userId: window.user_id, loaded: rows.length > 0 || emptyLoaded, results: results.slice(0,10), truncated: results.length > 10 };
   })()`;
   const result = await web.executeJavaScript(source);
   if (!sameTab()) throw new Error('作品管理页面已变化，请重新核对');
