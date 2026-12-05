@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('studio', Object.freeze({
   openBodyImage: (id, index) => ipcRenderer.invoke('studio:open-body-image', id, index),
   model: (action, payload) => ipcRenderer.invoke('studio:model', action, payload),
   update: action => ipcRenderer.invoke('studio:update', action),
+  agentControl: action => ipcRenderer.invoke('studio:agent-control', action),
   onUpdateState: callback => { const listener = (_event, state) => callback(state); ipcRenderer.on('studio:update-state', listener); return () => ipcRenderer.removeListener('studio:update-state', listener); },
   browser: (action, value) => ipcRenderer.invoke('browser:command', action, value),
   browserLibrary: (action, value) => ipcRenderer.invoke('browser:library', action, value),

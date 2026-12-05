@@ -57,6 +57,7 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
   const [resolutionDraft, setResolutionDraft] = useState(null);
   const [update, setUpdate] = useState({ phase: 'idle', version: '', message: '' });
   const [updateBusy, setUpdateBusy] = useState(false);
+  const [agentState, setAgentState] = useState({ active: false, metadata: '' });
   const reload = useCallback(async () => {
     const [e, a, i] = await Promise.all([api.data('listExhibitions'), api.data('listArticles'), api.data('listImages')]);
     setExhibitions(e); setArticles(a); setImages(i);
@@ -64,6 +65,7 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
   useEffect(() => { reload().catch(error => setMessage(error.message)); api.model('settings').then(value => setModel({ ...value, key: '' })).catch(error => setMessage(error.message)); }, [reload]);
   useEffect(() => { const unsubscribe = api.onUpdateState(setUpdate); api.update('state').then(setUpdate).catch(error => setMessage(error.message)); return unsubscribe; }, []);
   useEffect(() => { api.publicationPrepare('state').then(setPreparation).catch(error => setMessage(error.message)); }, []);
+  useEffect(() => { api.agentControl('state').then(setAgentState).catch(error => setMessage(error.message)); }, []);
   useLayoutEffect(() => { api.workStatus({ unsaved: Boolean(editor || generation), busy }); }, [editor, generation, busy]);
   const perform = async action => {
     if (busy) return;
@@ -99,6 +101,10 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
     try { const value = await api.update(action); if (value) setUpdate(value); }
     catch (error) { setMessage(error.message || '更新未完成'); }
     finally { setUpdateBusy(false); }
+  };
+  const toggleAgentControl = async () => {
+    try { const value = await api.agentControl(agentState.active ? 'stop' : 'start'); setAgentState(value); setMessage(value.active ? '本机 AI 控制已开启；接入文件位于本机数据目录' : '本机 AI 控制已关闭'); }
+    catch (error) { setMessage(error.message || 'AI 控制操作失败'); }
   };
   const inspectPublication = id => void perform(async () => {
     if (preparation && preparation.articleId !== id) throw new Error('请先结束当前文章的发布准备');
@@ -212,7 +218,7 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
         {!editor && !generation && !publication && page === 'articles' && <div className="record-list"><div className="list-heading">全部文章 <span>{shownArticles.length}</span></div>{shownArticles.length ? shownArticles.map(item => <div className="article-row" key={item.id}><button className="record" disabled={busy} onClick={() => openArticle(item.id)}><span className="record-icon article-icon"><FileText size={17}/></span><span className="record-text"><strong>{item.title}</strong><small>{exhibitions.find(e => e.id === item.exhibition_id)?.name || '未关联展会'} · 草稿</small></span></button><button type="button" className="text-button" disabled={busy} onClick={() => inspectPublication(item.id)}>发布准备</button></div>) : <div className="empty">暂无文章</div>}</div>}
         {!editor && page === 'images' && <><div className="list-heading">全部图片 <span>{images.length}</span></div>{images.length ? <div className="image-grid">{images.map(image => <ImagePreview key={image.id} image={image}/>)}</div> : <div className="empty">暂无图片</div>}</>}
         {page === 'model' && <form className="editor" onSubmit={event => { event.preventDefault(); void perform(async () => { const settings = await api.model('save', { model: model.model.trim(), key: model.key }); setModel({ ...settings, key: '' }); setMessage('模型设置已保存'); }); }}><label>OpenAI 模型名称<input required value={model.model} placeholder="填写模型名称" onChange={event => setModel({ ...model, model: event.target.value })}/></label><label>API 密钥<input type="password" autoComplete="off" value={model.key} placeholder={model.configured ? '已保存，留空保持不变' : '填写 API 密钥'} onChange={event => setModel({ ...model, key: event.target.value })}/></label><p className="model-note">密钥使用系统加密保存在这台电脑。</p><div className="form-actions"><button className="button primary" disabled={busy}>保存设置</button></div></form>}
-        {page === 'updates' && <div className="update-page"><div className="update-line"><span>当前版本</span><strong>{update.version || '加载中'}</strong></div>{update.latest && <div className="update-line"><span>最新版本</span><strong>{update.latest}</strong></div>}<p className="model-note" role="status">{({ idle: '检查更新以获取最新版本。', checking: '正在检查更新…', current: '已是最新版本。', available: '发现新版本。', downloading: `正在下载 ${update.progress || 0}%`, downloaded: '更新已下载，可以安装。', error: update.message })[update.phase]}</p><div className="form-actions">{update.phase === 'available' ? <button className="button primary" disabled={updateBusy} onClick={() => updateAction('download')}>下载更新</button> : update.phase === 'downloaded' ? <button className="button primary" disabled={updateBusy} onClick={() => updateAction('install')}>安装并重启</button> : <button className="button primary" disabled={updateBusy || ['checking', 'downloading'].includes(update.phase)} onClick={() => updateAction('check')}>检查更新</button>}</div></div>}
+        {page === 'updates' && <div className="update-page"><div className="update-line"><span>当前版本</span><strong>{update.version || '加载中'}</strong></div>{update.latest && <div className="update-line"><span>最新版本</span><strong>{update.latest}</strong></div>}<p className="model-note" role="status">{({ idle: '检查更新以获取最新版本。', checking: '正在检查更新…', current: '已是最新版本。', available: '发现新版本。', downloading: `正在下载 ${update.progress || 0}%`, downloaded: '更新已下载，可以安装。', error: update.message })[update.phase]}</p><div className="form-actions">{update.phase === 'available' ? <button className="button primary" disabled={updateBusy} onClick={() => updateAction('download')}>下载更新</button> : update.phase === 'downloaded' ? <button className="button primary" disabled={updateBusy} onClick={() => updateAction('install')}>安装并重启</button> : <button className="button primary" disabled={updateBusy || ['checking', 'downloading'].includes(update.phase)} onClick={() => updateAction('check')}>检查更新</button>}</div><div className="agent-card"><strong>本机 AI 控制</strong><p className="model-note">仅本机程序可连接，关闭应用后接入文件会失效。百家号页面不会开放通用修改。</p><button type="button" className="button secondary" onClick={toggleAgentControl}>{agentState.active ? '关闭 AI 控制' : '开启 AI 控制'}</button>{agentState.active && <code>{agentState.metadata}</code>}</div></div>}
       </main>
     </div>
   </section>;

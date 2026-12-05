@@ -8,6 +8,7 @@ const { pathToFileURL } = require('node:url');
 const { createGeneration } = require('./generation.cjs');
 const { autoUpdater } = require('electron-updater');
 const { createUpdater } = require('./updater.cjs');
+const { startAgentControl } = require('./agent-control.cjs');
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -24,6 +25,8 @@ let nextRequest = 0;
 const pending = new Map();
 let pageBounds = { x: 0, y: 0, width: 0, height: 0 };
 let browserPanelOpen = false;
+let agentControl = null;
+let agentControlBusy = false;
 let workStatus = { unsaved: false, busy: false };
 let closePromptOpen = false;
 let allowWindowClose = false;
@@ -614,6 +617,19 @@ app.whenReady().then(async () => {
     if (!trusted(event) || !['state', 'check', 'download', 'install'].includes(action)) throw new Error('操作不可用');
     return updates[action]();
   });
+  ipcMain.handle('studio:agent-control', async (event, action) => {
+    if (!trusted(event) || !['start', 'stop', 'state'].includes(action)) throw new Error('操作不可用');
+    if (action === 'state') return agentControl ? { active: true, metadata: agentControl.metadata } : { active: false };
+    if (agentControlBusy) throw new Error('AI 控制正在切换，请稍候');
+    agentControlBusy = true;
+    try {
+      if (action === 'stop') { if (agentControl) { await agentControl.close(); agentControl = null; } return { active: false }; }
+      if (agentControl) return { active: true, metadata: agentControl.metadata };
+      agentControl = await startAgentControl({ directory: path.join(app.getPath('userData'), 'workspace'), getTabs: () => [...tabs.values()], getActive: () => currentTab, navigate: async (id, url) => { const target = tabs.get(id); if (!target) throw new Error('标签页不存在'); await target.view.webContents.loadURL(toUrl(url)); }, isBusy: () => Boolean(preparation || preparationBusy || preparingText || selectingImage || openingImage) });
+      if (!mainWindow || mainWindow.isDestroyed()) { await agentControl.close(); agentControl = null; throw new Error('应用已关闭'); }
+      return { active: true, metadata: agentControl.metadata };
+    } finally { agentControlBusy = false; }
+  });
   ipcMain.handle('browser:command', (event, action, value) => { if (!trusted(event)) throw new Error('操作不可用'); return browserCommand(action, value); });
   ipcMain.handle('browser:library', (event, action, value) => {
     if (!trusted(event) || !['listVisits', 'deleteVisit', 'clearVisits', 'listBookmarks', 'toggleBookmark', 'deleteBookmark'].includes(action)) throw new Error('操作不可用');
@@ -640,7 +656,7 @@ app.whenReady().then(async () => {
       .catch(() => {})
       .finally(() => { closePromptOpen = false; });
   });
-  mainWindow.on('closed', () => { for (const tab of tabs.values()) tab.view.webContents.close(); tabs.clear(); void database.terminate(); });
+  mainWindow.on('closed', () => { void agentControl?.close(); for (const tab of tabs.values()) tab.view.webContents.close(); tabs.clear(); void database.terminate(); });
   await mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
   await addTab();
 }).catch(error => { dialog.showErrorBox('展会云无法启动', error.message); app.quit(); });

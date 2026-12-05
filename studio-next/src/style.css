@@ -13,3 +13,4 @@
 .form-actions{flex-wrap:wrap}
 .reconcile-actions{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
 .editor .resolution-check{display:flex;flex-direction:row;align-items:flex-start;gap:8px;line-height:1.5}.editor .resolution-check input{width:auto;flex:none;margin-top:3px}
+.agent-card{border-top:1px solid #e5eeea;margin-top:24px;padding-top:16px;display:flex;flex-direction:column;gap:8px}.agent-card code{font-size:10px;color:#698079;overflow-wrap:anywhere;background:#f4f8f6;padding:6px;border-radius:4px}
