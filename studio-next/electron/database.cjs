@@ -30,6 +30,10 @@ db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=50
     image_id TEXT NOT NULL REFERENCES images(id), position INTEGER NOT NULL,
     PRIMARY KEY(article_id, position), UNIQUE(article_id, image_id)
   );
+  CREATE TABLE IF NOT EXISTS article_provenance (
+    article_id TEXT PRIMARY KEY REFERENCES articles(id) ON DELETE CASCADE,
+    origin TEXT NOT NULL CHECK(origin='ai_generated')
+  );
   CREATE TABLE IF NOT EXISTS exhibition_images (
     exhibition_id TEXT NOT NULL REFERENCES exhibitions(id) ON DELETE CASCADE,
     image_id TEXT NOT NULL REFERENCES images(id),
@@ -80,7 +84,8 @@ function exhibition(row) {
   return { ...row, details: JSON.parse(row.details), imageRefs: db.prepare('SELECT image_id AS id,role FROM exhibition_images WHERE exhibition_id=? ORDER BY position').all(row.id).map(clean) };
 }
 function article(row) {
-  return { ...row, imageIds: db.prepare('SELECT image_id FROM article_images WHERE article_id=? ORDER BY position').all(row.id).map(item => item.image_id) };
+  const origin = db.prepare('SELECT origin FROM article_provenance WHERE article_id=?').get(row.id);
+  return { ...row, aiGenerated: origin?.origin === 'ai_generated', imageIds: db.prepare('SELECT image_id FROM article_images WHERE article_id=? ORDER BY position').all(row.id).map(item => item.image_id) };
 }
 function imageType(bytes) {
   if (bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) return '.png';
@@ -159,6 +164,7 @@ const operations = {
       db.prepare('DELETE FROM article_images WHERE article_id=?').run(id);
       const insert = db.prepare('INSERT INTO article_images VALUES(?,?,?)');
       imageIds.forEach((imageId, position) => insert.run(id, imageId, position));
+      if (input.aiGenerated === true) db.prepare("INSERT INTO article_provenance VALUES(?,'ai_generated') ON CONFLICT(article_id) DO NOTHING").run(id);
     });
     return article(db.prepare('SELECT * FROM articles WHERE id=?').get(id));
   },
@@ -234,7 +240,7 @@ const operations = {
     const blocked = db.prepare("SELECT DISTINCT state FROM publication_attempts WHERE article_id=? AND state IN ('preparing','submitting','unknown','confirmed')").all(id);
     if (blocked.some(attempt => ['preparing','submitting','unknown'].includes(attempt.state))) warnings.push('存在未结束或结果待核实的发布记录，请先核实');
     if (blocked.some(attempt => attempt.state === 'confirmed')) warnings.push('该文章已有发布成功记录，请勿重复发布');
-    return { id: item.id, title: item.title, paragraphs: paragraphs.length, images: item.imageIds.length, warnings, attempts };
+    return { id: item.id, title: item.title, paragraphs: paragraphs.length, images: item.imageIds.length, aiGenerated: item.aiGenerated, warnings, attempts };
   },
   publicationText(id) {
     const preview = operations.publicationPreview(id);
