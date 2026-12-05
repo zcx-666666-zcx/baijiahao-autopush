@@ -319,6 +319,52 @@ async function inspectPreparedPage(articleId) {
     return result;
   } finally { preparationBusy = false; }
 }
+async function disableAutomaticMedia(articleId) {
+  if (preparationBusy || preparingText || selectingImage || openingImage) throw new Error('正在处理文章，请稍候');
+  preparationBusy = true;
+  try {
+    const current = await verifyPreparation(articleId);
+    await db('getPreparation', { id: current.id, accountId: current.accountId });
+    await verifyPreparation(articleId);
+    const inspect = `(() => {
+      if (location.origin !== 'https://baijiahao.baidu.com' || location.pathname !== '/builder/rc/edit' || new URLSearchParams(location.search).get('type') !== 'news') return null;
+      const visible = node => !!node && node.getClientRects().length > 0;
+      if ([...document.querySelectorAll('[role="dialog"]')].some(visible)) return null;
+      return ['.ttv','.ai_tts'].map(selector => {
+        const nodes = [...document.querySelectorAll(selector)].filter(visible);
+        const label = nodes.length === 1 ? nodes[0].closest('label') : null;
+        const boxes = label?.querySelectorAll('input[type="checkbox"]');
+        if (!visible(label) || boxes?.length !== 1 || boxes[0].disabled) return null;
+        return boxes[0].checked;
+      });
+    })()`;
+    const state = await current.web.executeJavaScript(inspect);
+    if (!Array.isArray(state) || state.length !== 2 || state.some(value => typeof value !== 'boolean')) throw new Error('无法确认视频和播客选项，请在百家号页面检查');
+    if (state.some(Boolean)) {
+      await db('touchPreparation', { id: current.id, accountId: current.accountId });
+      await verifyPreparation(articleId);
+      for (const selector of ['.ttv', '.ai_tts']) {
+        await verifyPreparation(articleId);
+        const result = await current.web.executeJavaScript(`(() => {
+          if (location.origin !== 'https://baijiahao.baidu.com' || location.pathname !== '/builder/rc/edit' || new URLSearchParams(location.search).get('type') !== 'news') return false;
+          const visible = node => !!node && node.getClientRects().length > 0;
+          if ([...document.querySelectorAll('[role="dialog"]')].some(visible)) return false;
+          const nodes = [...document.querySelectorAll(${JSON.stringify(selector)})].filter(visible);
+          const label = nodes.length === 1 ? nodes[0].closest('label') : null;
+          const boxes = label?.querySelectorAll('input[type="checkbox"]');
+          if (!visible(label) || boxes?.length !== 1 || boxes[0].disabled) return false;
+          if (boxes[0].checked) boxes[0].click();
+          return !boxes[0].checked;
+        })()` , true);
+        if (!result) throw new Error('选项设置未能确认，请检查百家号页面');
+      }
+    }
+    await verifyPreparation(articleId);
+    const after = await current.web.executeJavaScript(inspect);
+    if (!Array.isArray(after) || after.length !== 2 || after.some(value => value !== false)) throw new Error('选项状态未能确认，请检查百家号页面');
+    return { autoVideo: false, autoPodcast: false };
+  } finally { preparationBusy = false; }
+}
 async function selectPublicationImage(articleId, index, kind) {
   if (selectingImage || preparingText || preparationBusy || openingImage) throw new Error('正在处理文章，请稍候');
   if (!['body', 'cover'].includes(kind) || (kind === 'cover' && index === 1)) throw new Error('封面只能使用现场图');
@@ -466,11 +512,15 @@ app.whenReady().then(async () => {
     return currentBaijiahaoIdentity();
   });
   ipcMain.handle('studio:publication-prepare', (event, action, articleId) => {
-    if (!trusted(event) || !['start', 'cancel', 'state', 'inspect'].includes(action)) throw new Error('操作不可用');
+    if (!trusted(event) || !['start', 'cancel', 'state', 'inspect', 'disable-media'].includes(action)) throw new Error('操作不可用');
     if (action === 'state') return preparation ? { articleId: preparation.articleId, suffix: preparation.accountId.slice(-8) } : null;
     if (action === 'inspect') {
       if (typeof articleId !== 'string' || articleId.length > 128) throw new Error('操作不可用');
       return inspectPreparedPage(articleId);
+    }
+    if (action === 'disable-media') {
+      if (typeof articleId !== 'string' || articleId.length > 128) throw new Error('操作不可用');
+      return disableAutomaticMedia(articleId);
     }
     if (action === 'start') {
       if (typeof articleId !== 'string' || articleId.length > 128) throw new Error('操作不可用');
