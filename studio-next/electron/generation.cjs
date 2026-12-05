@@ -29,19 +29,20 @@ function createGeneration({ directory, safeStorage }) {
       catch (error) { await fs.unlink(temporary).catch(() => {}); throw error; }
       return { configured: true, model };
     },
-    async generate({ exhibition, notes }) {
+    async generate({ exhibition, notes, priorTitles = [] }) {
       const settings = await read();
       if (!settings) throw new Error('请先设置模型和 API 密钥');
       if (!exhibition || typeof exhibition.name !== 'string' || !exhibition.name.trim()) throw new Error('请选择展会');
       if (typeof notes !== 'string' || notes.length > 6000) throw new Error('补充要求过长');
-      const content = JSON.stringify({ exhibition, notes });
+      if (!Array.isArray(priorTitles) || priorTitles.length > 19 || priorTitles.some(title => typeof title !== 'string' || !title.trim() || title.length > 200)) throw new Error('已生成标题无效');
+      const content = JSON.stringify({ exhibition, notes, priorTitles });
       if (content.length > 30000) throw new Error('展会资料过长');
       let response;
       try {
         response = await fetch('https://api.openai.com/v1/responses', {
           method: 'POST', redirect: 'error', signal: AbortSignal.timeout(120000),
           headers: { Authorization: `Bearer ${settings.key}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ model: settings.model, instructions: '根据用户提供的展会资料撰写百家号文章草稿。不得编造事实，不要包含电话、微信、二维码或外链。输出 JSON 对象，字段为 title 和 body，正文写为四段，用两个换行分隔。', input: content, text: { format: { type: 'json_object' } } })
+          body: JSON.stringify({ model: settings.model, instructions: '根据用户提供的展会资料撰写百家号文章草稿。不得编造事实，不要包含电话、微信、二维码或外链。priorTitles 是同一批次已生成的标题，尽量使用不同标题和切入角度，不得为求变化编造事实。输出 JSON 对象，字段为 title 和 body，正文写为四段，用两个换行分隔。', input: content, text: { format: { type: 'json_object' } } })
         });
       } catch { throw new Error('无法连接模型服务，请检查网络后重试'); }
       if (!response.ok) throw new Error(`模型请求失败（${response.status}），请检查密钥、模型和额度`);
