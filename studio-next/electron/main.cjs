@@ -269,7 +269,7 @@ async function startPreparation(articleId) {
     if (tabs.get(currentTab) !== tab || tab.documentVersion !== documentVersion) throw new Error('页面已切换，请重试');
     attempt = await db('beginPublication', { articleId, accountId });
     if (tabs.get(currentTab) !== tab || tab.documentVersion !== documentVersion || await readBaijiahaoIdentity(web) !== accountId || tabs.get(currentTab) !== tab || tab.documentVersion !== documentVersion) throw new Error('百家号账号或页面已变化，请重试');
-    preparation = { id: attempt.id, articleId, accountId, tab, web, documentVersion };
+    preparation = { id: attempt.id, articleId, accountId, fingerprint: attempt.fingerprint, tab, web, documentVersion };
     return { articleId, suffix: accountId.slice(-8) };
   } catch (error) {
     if (attempt) {
@@ -346,9 +346,9 @@ async function openBodyImageDialog(articleId, index) {
     return true;
   } finally { openingImage = false; }
 }
-async function inspectPreparedPage(articleId) {
-  if (preparationBusy || preparingText || selectingImage || openingImage) throw new Error('正在处理文章，请稍候');
-  preparationBusy = true;
+async function inspectPreparedPage(articleId, alreadyLocked = false) {
+  if (!alreadyLocked && (preparationBusy || preparingText || selectingImage || openingImage)) throw new Error('正在处理文章，请稍候');
+  if (!alreadyLocked) preparationBusy = true;
   try {
     const current = await verifyPreparation(articleId);
     const { article } = await db('getPreparation', { id: current.id, accountId: current.accountId });
@@ -388,7 +388,67 @@ async function inspectPreparedPage(articleId) {
     if (result?.error) throw new Error(result.error);
     if (!result || typeof result.titleMatches !== 'boolean' || typeof result.textMatches !== 'boolean' || !Number.isInteger(result.images) || !Number.isInteger(result.paragraphs)) throw new Error('页面内容无法确认');
     return result;
-  } finally { preparationBusy = false; }
+  } finally { if (!alreadyLocked) preparationBusy = false; }
+}
+async function submitPreparedPublication(articleId) {
+  if (preparationBusy || preparingText || selectingImage || openingImage || resolvingHistory) throw new Error('正在处理文章，请稍候');
+  preparationBusy = true;
+  let current, marked = false, clicked = false, problem = '';
+  const checkPage = async () => {
+    const page = await inspectPreparedPage(articleId, true);
+    if (!page.titleMatches || !page.textMatches || page.paragraphs !== 4 || page.images !== 4) throw new Error('标题、正文或图片数量不符合要求，请先核对');
+    if (page.threeCovers !== true || page.emptyCovers !== 0) throw new Error('请先确认三图封面已填写');
+    if (page.autoVideo !== false || page.autoPodcast !== false) throw new Error('请先关闭自动生成视频和播客');
+  };
+  try {
+    current = await verifyPreparation(articleId);
+    await db('getPreparation', { id: current.id, accountId: current.accountId });
+    await checkPage();
+    const answer = await dialog.showMessageBox(mainWindow, {
+      type: 'warning', title: '提交百家号文章',
+      message: '确认提交当前文章？',
+      detail: '请确认百家号账号、正文图片及其顺序、三张封面和创作声明均正确。程序只点击一次，结果需要在百家号核实。',
+      buttons: ['继续检查', '确认提交一次'], defaultId: 0, cancelId: 0, noLink: true
+    });
+    if (answer.response !== 1) return { cancelled: true };
+    await verifyPreparation(articleId);
+    await db('getPreparation', { id: current.id, accountId: current.accountId });
+    await checkPage();
+    const buttonTarget = `(() => {
+      if (location.origin !== 'https://baijiahao.baidu.com' || location.pathname !== '/builder/rc/edit' || new URLSearchParams(location.search).get('type') !== 'news') return null;
+      const visible = node => !!node && node.getClientRects().length > 0;
+      if ([...document.querySelectorAll('[role="dialog"]')].some(visible)) return null;
+      const buttons = [...document.querySelectorAll('button')].filter(node => visible(node) && node.textContent.trim() === '发布' && !node.disabled);
+      if (buttons.length !== 1) return null;
+      const node = buttons[0], rect = node.getBoundingClientRect();
+      if (rect.left < 0 || rect.top < 0 || rect.right > innerWidth || rect.bottom > innerHeight || rect.width < 1 || rect.height < 1) return null;
+      const x = Math.round(rect.left + rect.width / 2), y = Math.round(rect.top + rect.height / 2);
+      const hit = document.elementFromPoint(x, y);
+      return hit && (hit === node || node.contains(hit)) ? { x, y } : null;
+    })()`;
+    const before = await current.web.executeJavaScript(buttonTarget);
+    if (!Number.isInteger(before?.x) || !Number.isInteger(before?.y)) throw new Error('未能确认发布按钮，请检查页面');
+    await verifyPreparation(articleId);
+    await db('markSubmitting', { id: current.id, accountId: current.accountId, fingerprint: current.fingerprint });
+    marked = true;
+    await verifyPreparation(articleId);
+    const target = await current.web.executeJavaScript(buttonTarget);
+    if (tabs.get(currentTab) !== current.tab || current.tab.documentVersion !== current.documentVersion || !Number.isInteger(target?.x) || !Number.isInteger(target?.y)) throw new Error('提交前页面已变化，请先核实');
+    current.web.sendInputEvent({ type: 'mouseDown', x: target.x, y: target.y, button: 'left', clickCount: 1 });
+    current.web.sendInputEvent({ type: 'mouseUp', x: target.x, y: target.y, button: 'left', clickCount: 1 });
+    clicked = true;
+  } catch (error) {
+    if (!marked) throw error;
+    problem = error.message || '提交过程被中断';
+  } finally {
+    if (marked) {
+      try { await db('finishPublication', { id: current.id, state: 'unknown' }); }
+      catch { problem = '本地待核实记录未能更新，请重启应用后核对'; }
+      preparation = null;
+    }
+    preparationBusy = false;
+  }
+  return { state: 'unknown', clicked, problem };
 }
 async function disableAutomaticMedia(articleId) {
   if (preparationBusy || preparingText || selectingImage || openingImage) throw new Error('正在处理文章，请稍候');
@@ -591,7 +651,7 @@ app.whenReady().then(async () => {
     return resolveNotPublished(articleId, attemptId, notes);
   });
   ipcMain.handle('studio:publication-prepare', (event, action, articleId) => {
-    if (!trusted(event) || !['start', 'cancel', 'state', 'inspect', 'disable-media'].includes(action)) throw new Error('操作不可用');
+    if (!trusted(event) || !['start', 'cancel', 'state', 'inspect', 'disable-media', 'submit'].includes(action)) throw new Error('操作不可用');
     if (action === 'state') return preparation ? { articleId: preparation.articleId, suffix: preparation.accountId.slice(-8) } : null;
     if (action === 'inspect') {
       if (typeof articleId !== 'string' || articleId.length > 128) throw new Error('操作不可用');
@@ -600,6 +660,10 @@ app.whenReady().then(async () => {
     if (action === 'disable-media') {
       if (typeof articleId !== 'string' || articleId.length > 128) throw new Error('操作不可用');
       return disableAutomaticMedia(articleId);
+    }
+    if (action === 'submit') {
+      if (typeof articleId !== 'string' || articleId.length > 128) throw new Error('操作不可用');
+      return submitPreparedPublication(articleId);
     }
     if (action === 'start') {
       if (typeof articleId !== 'string' || articleId.length > 128) throw new Error('操作不可用');
