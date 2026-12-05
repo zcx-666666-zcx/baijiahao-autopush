@@ -354,6 +354,7 @@ let preparation = null;
 let preparationBusy = false;
 let bodyImageSequence = null;
 let coverImageSequence = null;
+let publishPipeline = null;
 const COVER_SLOTS = Object.freeze([
   { position: 0, imageIndex: 0, step: 'cover-image-1' },
   { position: 1, imageIndex: 2, step: 'cover-image-3' },
@@ -361,6 +362,14 @@ const COVER_SLOTS = Object.freeze([
 ]);
 function imageSequenceBusy() {
   return Boolean(bodyImageSequence || coverImageSequence);
+}
+function publishBusy() {
+  return Boolean(publishPipeline || imageSequenceBusy());
+}
+function stopPublishSequences(articleId) {
+  if (publishPipeline && (!articleId || preparation?.articleId === articleId)) publishPipeline.stopped = true;
+  if (bodyImageSequence && (!articleId || preparation?.articleId === articleId)) bodyImageSequence.stopped = true;
+  if (coverImageSequence && (!articleId || preparation?.articleId === articleId)) coverImageSequence.stopped = true;
 }
 async function verifyPreparation(articleId) {
   const current = preparation;
@@ -813,10 +822,45 @@ async function openCoverDialog(articleId, position) {
     return true;
   } finally { openingImage = false; }
 }
-async function insertBodyImages(articleId) {
-  if (imageSequenceBusy() || preparationBusy || preparingText || selectingImage || openingImage || resolvingHistory) {
+async function prepareUntilSubmit(articleId) {
+  if (publishPipeline || imageSequenceBusy() || preparationBusy || preparingText || selectingImage || openingImage || resolvingHistory) {
     throw new Error('正在处理文章，请稍候');
   }
+  const sequence = { stopped: false };
+  publishPipeline = sequence;
+  try {
+    if (!preparation || preparation.articleId !== articleId) {
+      await reportAutomation('start', '核对账号及本地文章', () => startPreparation(articleId), '已开始发布准备');
+    }
+    if (sequence.stopped) return { stopped: true, stage: 'start' };
+    await reportAutomation('text', '填写标题和正文', () => preparePublicationText(articleId), '标题和正文已填写，请核对页面');
+    if (sequence.stopped) return { stopped: true, stage: 'text' };
+    const body = await insertBodyImages(articleId);
+    if (sequence.stopped || body.stopped) return { stopped: true, stage: 'body', bodyCompleted: body.completed };
+    if (body.completed < 4) throw new Error(`正文图只完成 ${body.completed} 张，请检查右侧页面后继续`);
+    if (sequence.stopped) return { stopped: true, stage: 'body', bodyCompleted: body.completed };
+    const cover = await insertCoverImages(articleId);
+    if (sequence.stopped || cover.stopped) return { stopped: true, stage: 'cover', coverCompleted: cover.completed };
+    if (cover.completed < 3) throw new Error(`封面只完成 ${cover.completed} 张，请检查右侧页面后继续`);
+    if (sequence.stopped) return { stopped: true, stage: 'cover', coverCompleted: cover.completed };
+    await reportAutomation('options', '设置视频和播客选项', () => disableAutomaticMedia(articleId), '视频和播客选项已关闭');
+    if (sequence.stopped) return { stopped: true, stage: 'options' };
+    const page = await reportAutomation('inspect', '核对页面内容', () => inspectPreparedPage(articleId), '页面状态已读取，请检查核对结果');
+    const ready = Boolean(
+      page.titleMatches && page.textMatches && page.imagePositionsMatch && page.bodyImagesLoaded
+      && page.threeCovers === true && page.emptyCovers === 0 && page.coversLoaded
+      && page.autoVideo === false && page.autoPodcast === false
+    );
+    return { stopped: false, stage: 'inspect', page, ready };
+  } finally {
+    publishPipeline = null;
+  }
+}
+async function insertBodyImages(articleId) {
+  if ((imageSequenceBusy() && !publishPipeline) || preparationBusy || preparingText || selectingImage || openingImage || resolvingHistory) {
+    throw new Error('正在处理文章，请稍候');
+  }
+  if (bodyImageSequence || coverImageSequence) throw new Error('正在处理文章，请稍候');
   const sequence = { stopped: false };
   bodyImageSequence = sequence;
   try {
@@ -869,9 +913,10 @@ async function insertBodyImages(articleId) {
   }
 }
 async function insertCoverImages(articleId) {
-  if (imageSequenceBusy() || preparationBusy || preparingText || selectingImage || openingImage || resolvingHistory) {
+  if ((imageSequenceBusy() && !publishPipeline) || preparationBusy || preparingText || selectingImage || openingImage || resolvingHistory) {
     throw new Error('正在处理文章，请稍候');
   }
+  if (bodyImageSequence || coverImageSequence) throw new Error('正在处理文章，请稍候');
   const sequence = { stopped: false };
   coverImageSequence = sequence;
   try {
@@ -1021,7 +1066,7 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle('studio:prepare-text', (event, articleId) => {
     if (!trusted(event) || typeof articleId !== 'string' || articleId.length > 128) throw new Error('操作不可用');
-    if (imageSequenceBusy()) throw new Error(bodyImageSequence ? '正文图片正在插入' : '封面图片正在设置');
+    if (publishBusy()) throw new Error(publishPipeline ? '一键准备正在执行' : bodyImageSequence ? '正文图片正在插入' : '封面图片正在设置');
     return reportAutomation('text', '填写标题和正文', () => preparePublicationText(articleId), '标题和正文已填写，请核对页面');
   });
   ipcMain.handle('studio:publication-account', event => {
@@ -1071,17 +1116,17 @@ app.whenReady().then(async () => {
     } finally { resolvingHistory = false; }
   });
   ipcMain.handle('studio:publication-prepare', (event, action, articleId) => {
-    if (!trusted(event) || !['start', 'cancel', 'state', 'inspect', 'disable-media', 'submit', 'insert-body-images', 'stop-body-images', 'insert-cover-images', 'stop-cover-images'].includes(action)) throw new Error('操作不可用');
+    if (!trusted(event) || !['start', 'cancel', 'state', 'inspect', 'disable-media', 'submit', 'insert-body-images', 'stop-body-images', 'insert-cover-images', 'stop-cover-images', 'prepare-until-submit', 'stop-pipeline'].includes(action)) throw new Error('操作不可用');
     if (action === 'state') return preparation ? { articleId: preparation.articleId, suffix: preparation.accountId.slice(-8) } : null;
-    if (action === 'stop-body-images') {
-      if (bodyImageSequence && preparation?.articleId === articleId) bodyImageSequence.stopped = true;
+    if (action === 'stop-body-images' || action === 'stop-cover-images' || action === 'stop-pipeline') {
+      stopPublishSequences(articleId);
       return;
     }
-    if (action === 'stop-cover-images') {
-      if (coverImageSequence && preparation?.articleId === articleId) coverImageSequence.stopped = true;
-      return;
+    if (publishBusy()) throw new Error(publishPipeline ? '一键准备正在执行' : bodyImageSequence ? '正文图片正在插入' : '封面图片正在设置');
+    if (action === 'prepare-until-submit') {
+      if (typeof articleId !== 'string' || articleId.length > 128) throw new Error('操作不可用');
+      return prepareUntilSubmit(articleId);
     }
-    if (imageSequenceBusy()) throw new Error(bodyImageSequence ? '正文图片正在插入' : '封面图片正在设置');
     if (action === 'insert-body-images') {
       if (typeof articleId !== 'string' || articleId.length > 128) throw new Error('操作不可用');
       return insertBodyImages(articleId);
@@ -1114,12 +1159,12 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle('studio:select-publication-image', (event, articleId, index, kind) => {
     if (!trusted(event) || typeof articleId !== 'string' || articleId.length > 128 || !Number.isInteger(index) || index < 0 || index > 3 || !['body', 'cover'].includes(kind)) throw new Error('操作不可用');
-    if (imageSequenceBusy()) throw new Error(bodyImageSequence ? '正文图片正在插入' : '封面图片正在设置');
+    if (publishBusy()) throw new Error(publishPipeline ? '一键准备正在执行' : bodyImageSequence ? '正文图片正在插入' : '封面图片正在设置');
     return reportAutomation(kind === 'body' ? `body-image-${index + 1}` : `cover-image-${index + 1}`, kind === 'body' ? `选择正文图片 ${index + 1}` : '选择封面图片', () => selectPublicationImage(articleId, index, kind), '图片已交给上传控件，等待页面确认');
   });
   ipcMain.handle('studio:open-body-image', (event, articleId, index) => {
     if (!trusted(event) || typeof articleId !== 'string' || articleId.length > 128 || !Number.isInteger(index) || index < 0 || index > 3) throw new Error('操作不可用');
-    if (imageSequenceBusy()) throw new Error(bodyImageSequence ? '正文图片正在插入' : '封面图片正在设置');
+    if (publishBusy()) throw new Error(publishPipeline ? '一键准备正在执行' : bodyImageSequence ? '正文图片正在插入' : '封面图片正在设置');
     return reportAutomation(`body-image-${index + 1}`, `打开正文图片 ${index + 1} 上传窗口`, () => openBodyImageDialog(articleId, index), '上传窗口已打开');
   });
   const generation = createGeneration({ directory: path.join(app.getPath('userData'), 'workspace'), safeStorage });
@@ -1132,7 +1177,7 @@ app.whenReady().then(async () => {
     publish: value => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('studio:update-state', value); },
     assertCanInstall: () => {
       if (workStatus.unsaved) throw new Error('请先保存或关闭正在编辑的内容，再安装更新');
-      if (workStatus.busy || agentWriteBusy || preparation || preparationBusy || preparingText || selectingImage || openingImage || resolvingHistory || imageSequenceBusy() || pending.size) throw new Error('操作正在进行，请完成后再安装更新');
+      if (workStatus.busy || agentWriteBusy || preparation || preparationBusy || preparingText || selectingImage || openingImage || resolvingHistory || publishBusy() || pending.size) throw new Error('操作正在进行，请完成后再安装更新');
     }
   });
   ipcMain.handle('studio:update', (event, action) => {
@@ -1152,9 +1197,9 @@ app.whenReady().then(async () => {
         homeUrl: home,
         getTabs: () => [...tabs.values()], getActive: () => currentTab,
         navigate: async (id, url) => { const target = tabs.get(id); if (!target) throw new Error('标签页不存在'); await target.view.webContents.loadURL(toUrl(url)); },
-        isBusy: () => Boolean(preparation || preparationBusy || preparingText || selectingImage || openingImage || resolvingHistory || imageSequenceBusy()),
+        isBusy: () => Boolean(preparation || preparationBusy || preparingText || selectingImage || openingImage || resolvingHistory || publishBusy()),
         acquireWrite: () => {
-          if (agentWriteBusy || preparation || preparationBusy || preparingText || selectingImage || openingImage || resolvingHistory || imageSequenceBusy()) throw new Error('发布准备或浏览器操作正在进行');
+          if (agentWriteBusy || preparation || preparationBusy || preparingText || selectingImage || openingImage || resolvingHistory || publishBusy()) throw new Error('发布准备或浏览器操作正在进行');
           agentWriteBusy = true;
           return () => { agentWriteBusy = false; };
         },

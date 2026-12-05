@@ -106,6 +106,7 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
   const [preparation, setPreparation] = useState(null);
   const [insertingBodyImages, setInsertingBodyImages] = useState(false);
   const [insertingCoverImages, setInsertingCoverImages] = useState(false);
+  const [runningPipeline, setRunningPipeline] = useState(false);
   const [pageInspection, setPageInspection] = useState(null);
   const [historyInspection, setHistoryInspection] = useState(null);
   const [resolutionDraft, setResolutionDraft] = useState(null);
@@ -286,6 +287,32 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
   const stopCoverImages = () => {
     void api.publicationPrepare('stop-cover-images', publication.id).catch(error => setMessage(error.message));
   };
+  const runUntilSubmit = () => void perform(async () => {
+    if (!window.confirm('将依次填写正文、插入四张图、设置三张封面并关闭自动视频/播客。图片和封面仍需你在右侧确认，不会自动点击发布。')) return;
+    setPageInspection(null);
+    setRunningPipeline(true);
+    setInsertingBodyImages(true);
+    setInsertingCoverImages(true);
+    try {
+      const result = await api.publicationPrepare('prepare-until-submit', publication.id);
+      setPreparation(await api.publicationPrepare('state'));
+      if (result.page) setPageInspection(result.page);
+      if (result.stopped) {
+        setMessage(`已停止在「${({ start: '开始准备', text: '填写正文', body: '正文图片', cover: '封面', options: '发布选项', inspect: '页面核对' })[result.stage] || result.stage}」。请检查右侧页面后继续。`);
+      } else if (result.ready) {
+        setMessage('提交前检查已通过。请再核对右侧内容后，手动点击「提交一次」。');
+      } else {
+        setMessage('流程已执行到页面核对。封面、图片或选项仍需人工确认后再提交。');
+      }
+    } finally {
+      setRunningPipeline(false);
+      setInsertingBodyImages(false);
+      setInsertingCoverImages(false);
+    }
+  });
+  const stopPipeline = () => {
+    void api.publicationPrepare('stop-pipeline', publication.id).catch(error => setMessage(error.message));
+  };
   const term = query.trim().toLocaleLowerCase();
   const shownExhibitions = exhibitions.filter(item => `${item.name} ${item.details.city || ''} ${item.details.venue || ''}`.toLocaleLowerCase().includes(term));
   const shownArticles = articles.filter(item => item.title.toLocaleLowerCase().includes(term));
@@ -423,26 +450,33 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
             </div>
           </form>}
         </section>}
+        {publication && <div className="publication-images">
+          <strong>一键准备到提交前</strong>
+          <p className="model-note">自动执行：开始准备 → 填写正文 → 连续插图 → 连续封面 → 关闭自动视频/播客 → 页面核对。图片插入与封面裁剪仍需你在右侧确认；不会自动点击发布。</p>
+          {runningPipeline
+            ? <button type="button" className="button secondary" onClick={stopPipeline}>停止一键准备</button>
+            : <button type="button" className="button primary" disabled={busy || insertingBodyImages || insertingCoverImages || publication.warnings.length > 0} onClick={runUntilSubmit}>执行到提交前</button>}
+        </div>}
         {publication && preparation?.articleId === publication.id && <div className="publication-images">
           <strong>按顺序插入正文图</strong>
           <p className="model-note">在右侧确认每张图片，应用会检查位置和加载状态，再打开下一张的上传窗口。</p>
-          {insertingBodyImages
+          {insertingBodyImages && !runningPipeline
             ? <button type="button" className="button secondary" onClick={stopBodyImages}>停止连续插图</button>
-            : <button type="button" className="button primary" disabled={busy || insertingCoverImages || publication.warnings.length > 0} onClick={insertRemainingBodyImages}>连续插入正文图</button>}
-          {['现场图 1', '联系方式图', '现场图 2', '现场图 3'].map((label, index) => <button type="button" className="button secondary" key={label} disabled={busy || insertingBodyImages || insertingCoverImages || publication.warnings.length > 0} onClick={() => prepareBodyImage(index)}>{label}</button>)}
+            : <button type="button" className="button primary" disabled={busy || runningPipeline || insertingCoverImages || publication.warnings.length > 0} onClick={insertRemainingBodyImages}>连续插入正文图</button>}
+          {['现场图 1', '联系方式图', '现场图 2', '现场图 3'].map((label, index) => <button type="button" className="button secondary" key={label} disabled={busy || runningPipeline || insertingBodyImages || insertingCoverImages || publication.warnings.length > 0} onClick={() => prepareBodyImage(index)}>{label}</button>)}
         </div>}
         {publication && preparation?.articleId === publication.id && <div className="publication-images">
           <strong>按顺序设置三图封面</strong>
           <p className="model-note">应用会选择三图模式并打开封面槽。你在右侧裁剪确认后，应用核对加载状态，再继续下一张。</p>
-          {insertingCoverImages
+          {insertingCoverImages && !runningPipeline
             ? <button type="button" className="button secondary" onClick={stopCoverImages}>停止连续封面</button>
-            : <button type="button" className="button primary" disabled={busy || insertingBodyImages || publication.warnings.length > 0} onClick={insertRemainingCoverImages}>连续设置封面</button>}
-          {[0, 2, 3].map((index, position) => <button type="button" className="button secondary" key={index} disabled={busy || insertingBodyImages || insertingCoverImages || publication.warnings.length > 0} onClick={() => selectPublicationImage(index, 'cover')}>封面 {position + 1}</button>)}
+            : <button type="button" className="button primary" disabled={busy || runningPipeline || insertingBodyImages || publication.warnings.length > 0} onClick={insertRemainingCoverImages}>连续设置封面</button>}
+          {[0, 2, 3].map((index, position) => <button type="button" className="button secondary" key={index} disabled={busy || runningPipeline || insertingBodyImages || insertingCoverImages || publication.warnings.length > 0} onClick={() => selectPublicationImage(index, 'cover')}>封面 {position + 1}</button>)}
         </div>}
-        {publication && preparation?.articleId === publication.id && <div className="publication-images"><button type="button" className="button primary" disabled={busy || insertingBodyImages || insertingCoverImages || publication.warnings.length > 0} onClick={submitPublication}>提交一次</button></div>}
-        {publication && !preparation && <div className="publication-images"><button type="button" className="button primary" disabled={busy || publication.warnings.length > 0} onClick={startAndFill}>开始并填写标题正文</button></div>}
+        {publication && preparation?.articleId === publication.id && <div className="publication-images"><button type="button" className="button primary" disabled={busy || runningPipeline || insertingBodyImages || insertingCoverImages || publication.warnings.length > 0} onClick={submitPublication}>提交一次</button></div>}
+        {publication && !preparation && <div className="publication-images"><button type="button" className="button primary" disabled={busy || runningPipeline || publication.warnings.length > 0} onClick={startAndFill}>开始并填写标题正文</button></div>}
         {publication && preparation?.articleId === publication.id && <div className="publication-images">
-          <strong>页面核对</strong><button type="button" className="button secondary" disabled={busy} onClick={inspectPage}>检查当前页面</button><button type="button" className="button secondary" disabled={busy} onClick={disableMedia}>关闭自动视频和播客</button>
+          <strong>页面核对</strong><button type="button" className="button secondary" disabled={busy || runningPipeline} onClick={inspectPage}>检查当前页面</button><button type="button" className="button secondary" disabled={busy || runningPipeline} onClick={disableMedia}>关闭自动视频和播客</button>
           {pageInspection && <div className="page-inspection" role="status">
             <p>标题：{pageInspection.titleMatches ? '与本地一致' : '不一致'}</p>
             <p>正文：{pageInspection.textMatches ? '与本地一致' : '不一致'}（{pageInspection.paragraphs} 段）</p>
