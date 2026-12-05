@@ -177,6 +177,44 @@ async function currentBaijiahaoIdentity() {
   if (tabs.get(currentTab) !== tab) throw new Error('页面已切换，请重新识别账号');
   return { suffix: digest.slice(-8) };
 }
+async function inspectPublicationHistory(articleId, attemptId) {
+  if (preparation || preparationBusy || preparingText || selectingImage || openingImage) throw new Error('请先结束当前发布准备');
+  const tab = tabs.get(currentTab), web = tab?.view.webContents;
+  const isHistory = url => {
+    try { const parsed = new URL(url); return parsed.origin === 'https://baijiahao.baidu.com' && parsed.pathname === '/builder/rc/content'; }
+    catch { return false; }
+  };
+  if (!web || web.isDestroyed() || !isHistory(web.getURL())) throw new Error('请先在右侧打开百家号作品管理页');
+  const version = tab.documentVersion;
+  const expected = await db('publicationReconciliation', { articleId, attemptId });
+  const sameTab = () => tabs.get(currentTab) === tab && !web.isDestroyed() && tab.documentVersion === version && isHistory(web.getURL());
+  if (!sameTab()) throw new Error('作品管理页面已变化，请重新核对');
+  const source = `(() => {
+    if (location.origin !== 'https://baijiahao.baidu.com' || location.pathname !== '/builder/rc/content') return {error:'页面已切换'};
+    if (typeof window.user_id !== 'string' || !/^[a-zA-Z0-9_-]{16,128}$/.test(window.user_id)) return {error:'无法识别当前账号'};
+    const rows = [...document.querySelectorAll('.client_pages_content_v2_components_articleItem')];
+    const title = ${JSON.stringify(expected.title).replace(/</g, '\\u003c')};
+    const results = [];
+    for (const row of rows) {
+      const anchor = row.querySelector('.article-info .title a[href]');
+      if (!anchor || anchor.textContent.trim() !== title.trim()) continue;
+      let url;
+      try { url = new URL(anchor.href); } catch { continue; }
+      if (!['http:', 'https:'].includes(url.protocol) || url.hostname !== 'baijiahao.baidu.com' || url.pathname !== '/s' || !/^\\d+$/.test(url.searchParams.get('id') || '')) continue;
+      const text = row.innerText || '';
+      const statuses = ['已发布','待发布','审核中','未通过','已撤回','草稿'].filter(value => text.includes(value));
+      results.push({ id: url.searchParams.get('id'), status: statuses.length === 1 ? statuses[0] : '状态待核实' });
+    }
+    return { userId: window.user_id, loaded: rows.length > 0, results: results.slice(0,10), truncated: results.length > 10 };
+  })()`;
+  const result = await web.executeJavaScript(source);
+  if (!sameTab()) throw new Error('作品管理页面已变化，请重新核对');
+  if (result?.error) throw new Error(result.error);
+  if (!result || typeof result.userId !== 'string' || !Array.isArray(result.results)) throw new Error('无法读取作品管理页');
+  const actual = createHash('sha256').update('baijiahao-account-v1\0').update(result.userId).digest('hex');
+  if (actual !== expected.accountId) throw new Error('当前百家号账号与发布记录不一致');
+  return { loaded: result.loaded === true, candidates: result.results, truncated: result.truncated === true };
+}
 let preparingText = false;
 let selectingImage = false;
 let openingImage = false;
@@ -510,6 +548,10 @@ app.whenReady().then(async () => {
   ipcMain.handle('studio:publication-account', event => {
     if (!trusted(event)) throw new Error('操作不可用');
     return currentBaijiahaoIdentity();
+  });
+  ipcMain.handle('studio:publication-history', (event, articleId, attemptId) => {
+    if (!trusted(event) || typeof articleId !== 'string' || typeof attemptId !== 'string' || articleId.length > 128 || attemptId.length > 128) throw new Error('操作不可用');
+    return inspectPublicationHistory(articleId, attemptId);
   });
   ipcMain.handle('studio:publication-prepare', (event, action, articleId) => {
     if (!trusted(event) || !['start', 'cancel', 'state', 'inspect', 'disable-media'].includes(action)) throw new Error('操作不可用');

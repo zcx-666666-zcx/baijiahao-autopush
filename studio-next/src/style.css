@@ -11,3 +11,4 @@
 .page-inspection{width:100%;font-size:12px;color:#435e55;line-height:1.45}.page-inspection p{margin:7px 0}
 .publication-records{border-top:1px solid #e5eeea;margin-top:20px;padding-top:12px}.publication-records h2{font-size:13px;color:#50645f}.publication-record{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid #edf1ef}.publication-record span{display:flex;flex-direction:column;gap:4px;min-width:0}.publication-record strong{font-size:12px;color:#304a42}.publication-record small,.publication-record time{font-size:11px;color:#72877e}.publication-record time{text-align:right;white-space:nowrap}.publication-records .model-note{margin-top:10px}
 .form-actions{flex-wrap:wrap}
+.reconcile-actions{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}

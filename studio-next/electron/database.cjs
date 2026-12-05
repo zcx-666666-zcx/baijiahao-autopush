@@ -259,6 +259,18 @@ const operations = {
     if (bytes.length !== selected.size || createHash('sha256').update(bytes).digest('hex') !== selected.digest) throw new Error('文章图片已损坏');
     return { path: target, size: selected.size };
   },
+  publicationReconciliation(input) {
+    if (!input || typeof input.articleId !== 'string' || typeof input.attemptId !== 'string') throw new Error('发布记录无效');
+    const attempt = db.prepare("SELECT article_id,account_id,fingerprint,state FROM publication_attempts WHERE id=? AND article_id=? AND state IN ('unknown','submitting')").get(input.attemptId, input.articleId);
+    if (!attempt) throw new Error('该记录不是待核实状态');
+    const row = db.prepare('SELECT * FROM articles WHERE id=?').get(input.articleId);
+    if (!row) throw new Error('文章不存在');
+    const item = article(row);
+    const digests = item.imageIds.map(id => db.prepare('SELECT digest FROM images WHERE id=?').get(id)?.digest);
+    const fingerprint = createHash('sha256').update(JSON.stringify([item.title, item.body, digests])).digest('hex');
+    if (fingerprint !== attempt.fingerprint) throw new Error('本机文章与原发布记录不一致，请人工核对');
+    return { title: item.title, accountId: attempt.account_id };
+  },
   beginPublication(input) {
     if (!input || typeof input.articleId !== 'string' || typeof input.accountId !== 'string' || !/^[a-f0-9]{64}$/.test(input.accountId)) throw new Error('发布账号无法确认');
     return transaction(() => {
