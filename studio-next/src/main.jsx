@@ -105,6 +105,7 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
   const [publicationAccount, setPublicationAccount] = useState(null);
   const [preparation, setPreparation] = useState(null);
   const [insertingBodyImages, setInsertingBodyImages] = useState(false);
+  const [insertingCoverImages, setInsertingCoverImages] = useState(false);
   const [pageInspection, setPageInspection] = useState(null);
   const [historyInspection, setHistoryInspection] = useState(null);
   const [resolutionDraft, setResolutionDraft] = useState(null);
@@ -270,6 +271,21 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
   const stopBodyImages = () => {
     void api.publicationPrepare('stop-body-images', publication.id).catch(error => setMessage(error.message));
   };
+  const insertRemainingCoverImages = () => void perform(async () => {
+    setPageInspection(null);
+    setInsertingCoverImages(true);
+    try {
+      const result = await api.publicationPrepare('insert-cover-images', publication.id);
+      setMessage(result.stopped
+        ? `已核对 ${result.completed} 张封面。请检查右侧页面后继续。`
+        : '已核对三张封面的加载状态。请检查封面内容，再设置选项并提交。');
+    } finally {
+      setInsertingCoverImages(false);
+    }
+  });
+  const stopCoverImages = () => {
+    void api.publicationPrepare('stop-cover-images', publication.id).catch(error => setMessage(error.message));
+  };
   const term = query.trim().toLocaleLowerCase();
   const shownExhibitions = exhibitions.filter(item => `${item.name} ${item.details.city || ''} ${item.details.venue || ''}`.toLocaleLowerCase().includes(term));
   const shownArticles = articles.filter(item => item.title.toLocaleLowerCase().includes(term));
@@ -412,10 +428,18 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
           <p className="model-note">在右侧确认每张图片，应用会检查位置和加载状态，再打开下一张的上传窗口。</p>
           {insertingBodyImages
             ? <button type="button" className="button secondary" onClick={stopBodyImages}>停止连续插图</button>
-            : <button type="button" className="button primary" disabled={busy || publication.warnings.length > 0} onClick={insertRemainingBodyImages}>连续插入正文图</button>}
-          {['现场图 1', '联系方式图', '现场图 2', '现场图 3'].map((label, index) => <button type="button" className="button secondary" key={label} disabled={busy || publication.warnings.length > 0} onClick={() => prepareBodyImage(index)}>{label}</button>)}
+            : <button type="button" className="button primary" disabled={busy || insertingCoverImages || publication.warnings.length > 0} onClick={insertRemainingBodyImages}>连续插入正文图</button>}
+          {['现场图 1', '联系方式图', '现场图 2', '现场图 3'].map((label, index) => <button type="button" className="button secondary" key={label} disabled={busy || insertingBodyImages || insertingCoverImages || publication.warnings.length > 0} onClick={() => prepareBodyImage(index)}>{label}</button>)}
         </div>}
-        {publication && preparation?.articleId === publication.id && <div className="publication-images"><button type="button" className="button primary" disabled={busy || publication.warnings.length > 0} onClick={submitPublication}>提交一次</button></div>}
+        {publication && preparation?.articleId === publication.id && <div className="publication-images">
+          <strong>按顺序设置三图封面</strong>
+          <p className="model-note">应用会选择三图模式并打开封面槽。你在右侧裁剪确认后，应用核对加载状态，再继续下一张。</p>
+          {insertingCoverImages
+            ? <button type="button" className="button secondary" onClick={stopCoverImages}>停止连续封面</button>
+            : <button type="button" className="button primary" disabled={busy || insertingBodyImages || publication.warnings.length > 0} onClick={insertRemainingCoverImages}>连续设置封面</button>}
+          {[0, 2, 3].map((index, position) => <button type="button" className="button secondary" key={index} disabled={busy || insertingBodyImages || insertingCoverImages || publication.warnings.length > 0} onClick={() => selectPublicationImage(index, 'cover')}>封面 {position + 1}</button>)}
+        </div>}
+        {publication && preparation?.articleId === publication.id && <div className="publication-images"><button type="button" className="button primary" disabled={busy || insertingBodyImages || insertingCoverImages || publication.warnings.length > 0} onClick={submitPublication}>提交一次</button></div>}
         {publication && !preparation && <div className="publication-images"><button type="button" className="button primary" disabled={busy || publication.warnings.length > 0} onClick={startAndFill}>开始并填写标题正文</button></div>}
         {publication && preparation?.articleId === publication.id && <div className="publication-images">
           <strong>页面核对</strong><button type="button" className="button secondary" disabled={busy} onClick={inspectPage}>检查当前页面</button><button type="button" className="button secondary" disabled={busy} onClick={disableMedia}>关闭自动视频和播客</button>
@@ -442,8 +466,12 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
           const latest = events.at(-1);
           const allDone = stage.keys.every(key => events.filter(event => event.step === key).at(-1)?.phase === 'success');
           const isBody = stage.keys[0].startsWith('body-image');
+          const isCover = stage.keys[0].startsWith('cover-image');
           const bodyVerified = isBody && allDone && stage.keys.every(key =>
             events.findLast(event => event.step === key)?.message.endsWith('位置与加载已核对')
+          );
+          const coverVerified = isCover && allDone && stage.keys.every(key =>
+            events.findLast(event => event.step === key)?.message.endsWith('加载已核对')
           );
           let status = latest ? '部分执行' : '未执行';
           if (stage.keys[0] === 'submit' && latest?.message === '已取消提交') status = '已取消';
@@ -452,7 +480,8 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
           else if (latest?.phase === 'error') status = '未完成';
           else if (latest?.phase === 'running') status = '进行中';
           else if (bodyVerified) status = '位置与加载已核对';
-          else if (allDone && (isBody || stage.keys[0].startsWith('cover-image'))) status = '等待页面确认';
+          else if (coverVerified) status = '加载已核对';
+          else if (allDone && (isBody || isCover)) status = '等待页面确认';
           else if (allDone) status = stage.keys[0] === 'submit' ? '结果待核实' : '步骤已执行';
           return <li key={stage.label}><span>{stage.label}</span><small>{status}</small></li>;
         })}</ol></section>}
