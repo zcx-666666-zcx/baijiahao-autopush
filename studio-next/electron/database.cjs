@@ -74,6 +74,10 @@ db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=50
     platform_status TEXT NOT NULL CHECK(platform_status IN ('submitted','review','published')),
     notes TEXT NOT NULL, confirmed_at TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS publication_public_checks (
+    attempt_id TEXT PRIMARY KEY REFERENCES publication_confirmations(attempt_id),
+    verified_at TEXT NOT NULL
+  );
 `);
 
 const timestamp = () => new Date().toISOString();
@@ -97,6 +101,16 @@ function exhibition(row) {
 function article(row) {
   const origin = db.prepare('SELECT origin FROM article_provenance WHERE article_id=?').get(row.id);
   return { ...row, aiGenerated: origin?.origin === 'ai_generated', imageIds: db.prepare('SELECT image_id FROM article_images WHERE article_id=? ORDER BY position').all(row.id).map(item => item.image_id) };
+}
+function checkedPublicationArticle(articleId, expectedFingerprint) {
+  const row = db.prepare('SELECT * FROM articles WHERE id=?').get(articleId);
+  if (!row) throw new Error('文章不存在');
+  const item = article(row);
+  const getDigest = db.prepare('SELECT digest FROM images WHERE id=?');
+  const digests = item.imageIds.map(id => getDigest.get(id)?.digest);
+  const fingerprint = createHash('sha256').update(JSON.stringify([item.title, item.body, digests])).digest('hex');
+  if (fingerprint !== expectedFingerprint) throw new Error('本机文章与原发布记录不一致，请人工核对');
+  return item;
 }
 function imageType(bytes) {
   if (bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) return '.png';
@@ -259,9 +273,10 @@ const operations = {
     const attempts = db.prepare(`SELECT p.id,p.state,p.created_at,p.updated_at,substr(p.account_id,-8) AS account_suffix,
       r.outcome AS resolution,r.notes AS resolution_notes,r.resolved_at,
       c.work_id AS confirmed_work_id,c.platform_status AS confirmed_platform_status,
-      c.notes AS confirmation_notes,c.confirmed_at
+      c.notes AS confirmation_notes,c.confirmed_at,v.verified_at AS public_verified_at
       FROM publication_attempts p LEFT JOIN publication_resolutions r ON r.attempt_id=p.id
       LEFT JOIN publication_confirmations c ON c.attempt_id=p.id
+      LEFT JOIN publication_public_checks v ON v.attempt_id=p.id
       WHERE p.article_id=? ORDER BY p.created_at DESC LIMIT 20`).all(id).map(clean);
     const blocked = db.prepare("SELECT DISTINCT state FROM publication_attempts WHERE article_id=? AND state IN ('preparing','submitting','unknown','confirmed')").all(id);
     if (blocked.some(attempt => ['preparing','submitting','unknown'].includes(attempt.state))) warnings.push('存在未结束或结果待核实的发布记录，请先核实');
@@ -289,12 +304,7 @@ const operations = {
     if (!input || typeof input.articleId !== 'string' || typeof input.attemptId !== 'string') throw new Error('发布记录无效');
     const attempt = db.prepare("SELECT article_id,account_id,fingerprint,state FROM publication_attempts WHERE id=? AND article_id=? AND state IN ('unknown','submitting')").get(input.attemptId, input.articleId);
     if (!attempt) throw new Error('该记录不是待核实状态');
-    const row = db.prepare('SELECT * FROM articles WHERE id=?').get(input.articleId);
-    if (!row) throw new Error('文章不存在');
-    const item = article(row);
-    const digests = item.imageIds.map(id => db.prepare('SELECT digest FROM images WHERE id=?').get(id)?.digest);
-    const fingerprint = createHash('sha256').update(JSON.stringify([item.title, item.body, digests])).digest('hex');
-    if (fingerprint !== attempt.fingerprint) throw new Error('本机文章与原发布记录不一致，请人工核对');
+    const item = checkedPublicationArticle(input.articleId, attempt.fingerprint);
     return { title: item.title, accountId: attempt.account_id };
   },
   resolvePublicationNotPublished(input) {
@@ -329,6 +339,27 @@ const operations = {
       const result = db.prepare("UPDATE publication_attempts SET state='confirmed',updated_at=? WHERE id=? AND article_id=? AND state='unknown'").run(now, input.attemptId, input.articleId);
       if (result.changes !== 1) throw new Error('发布记录已变化，请重新核对');
       return { state: 'confirmed', workId: input.workId, platformStatus: input.platformStatus, confirmedAt: now };
+    });
+  },
+  getPublicCheck(input) {
+    const confirmation = db.prepare(`SELECT c.work_id,v.verified_at,p.fingerprint
+      FROM publication_attempts p
+      JOIN publication_confirmations c ON c.attempt_id=p.id
+      LEFT JOIN publication_public_checks v ON v.attempt_id=p.id
+      WHERE p.id=? AND p.article_id=? AND p.state='confirmed'`).get(input.attemptId, input.articleId);
+    if (!confirmation) throw new Error('请先核对百家号作品并保存记录');
+    if (confirmation.verified_at) return { workId: confirmation.work_id, verifiedAt: confirmation.verified_at };
+    const { title, body } = checkedPublicationArticle(input.articleId, confirmation.fingerprint);
+    return { workId: confirmation.work_id, title, body };
+  },
+  recordPublicCheck(input) {
+    return transaction(() => {
+      const confirmation = operations.getPublicCheck(input);
+      if (confirmation.workId !== input.workId) throw new Error('作品 ID 已变化，请重新核对');
+      if (confirmation.verifiedAt) return { verifiedAt: confirmation.verifiedAt };
+      const verifiedAt = timestamp();
+      db.prepare('INSERT INTO publication_public_checks(attempt_id,verified_at) VALUES(?,?)').run(input.attemptId, verifiedAt);
+      return { verifiedAt };
     });
   },
   beginPublication(input) {

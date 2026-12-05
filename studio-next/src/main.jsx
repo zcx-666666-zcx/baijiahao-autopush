@@ -24,6 +24,7 @@ const attemptTime = value => { const date = new Date(value); return Number.isNaN
 const automationLabels = { running: '进行中', success: '已完成', error: '未完成', idle: '已停止' };
 const automationSteps = {
   start: '开始准备', text: '填写标题和正文', options: '设置发布选项', inspect: '检查页面', submit: '提交', cancel: '结束准备',
+  'verify-public': '核验公开页面',
   'body-image-1': '正文图片 1', 'body-image-2': '正文图片 2', 'body-image-3': '正文图片 3', 'body-image-4': '正文图片 4',
   'cover-image-1': '封面图片 1', 'cover-image-3': '封面图片 2', 'cover-image-4': '封面图片 3'
 };
@@ -196,6 +197,11 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
       setMessage(candidate ? '已保存作品核对记录，文章仍受防重复发布保护' : '已记录人工核对结果，请再次检查文章后再准备发布');
     });
   };
+  const verifyPublicPage = attemptId => void perform(async () => {
+    const { verifiedAt } = await api.verifyPublicPublication(publication.id, attemptId);
+    setPublication(await api.data('publicationPreview', publication.id));
+    setMessage(`已保存公开页面核验记录（${attemptTime(verifiedAt)}）`);
+  });
   const disableMedia = () => void perform(async () => {
     setPageInspection(null);
     await api.publicationPrepare('disable-media', publication.id);
@@ -316,7 +322,16 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
           <h2>人工核对记录</h2>
           {resolvedAttempts.map(attempt => <div className="page-inspection" key={attempt.id}>
             <strong>{attempt.confirmed_work_id ? `作品管理状态 ${platformStatusLabels[attempt.confirmed_platform_status]}` : '用户确认未发布'}</strong>
-            {attempt.confirmed_work_id && <p>作品 ID {attempt.confirmed_work_id} · 公开页面未核验</p>}
+            {attempt.confirmed_work_id && <>
+              <p>作品 ID {attempt.confirmed_work_id}</p>
+              {attempt.public_verified_at
+                ? <p>公开页面已核验 <time dateTime={attempt.public_verified_at}>{attemptTime(attempt.public_verified_at)}</time></p>
+                : <div className="reconcile-actions">
+                  <span>公开页面待核验</span>
+                  <button type="button" className="button secondary" disabled={busy || Boolean(preparation)}
+                    onClick={() => verifyPublicPage(attempt.id)}>核验公开页面</button>
+                </div>}
+            </>}
             <p>{attempt.confirmed_work_id ? attempt.confirmation_notes : attempt.resolution_notes}</p>
             <small>{attemptTime(attempt.confirmed_at || attempt.resolved_at)}</small>
           </div>)}
