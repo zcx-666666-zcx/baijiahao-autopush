@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Bookmark, BriefcaseBusiness, Check, ChevronRight, Clock3, Download, FileText, Globe2, Image as ImageIcon, LayoutPanelLeft, LayoutPanelTop, Maximize2, PanelLeftClose, PanelRightClose, Plus, RefreshCw, Search, Settings2, Sparkles, Star, Trash2, Upload, X } from 'lucide-react';
 import './style.css';
@@ -33,10 +33,31 @@ function ImagePreview({ image, selected, onClick }) {
     if (element.current) observer.observe(element.current);
     return () => { alive = false; observer.disconnect(); };
   }, [image.id]);
-  return <button ref={element} type="button" className={`image-tile ${selected ? 'selected' : ''}`} onClick={onClick} title={image.name}>
+  const Tile = onClick ? 'button' : 'div';
+  return <Tile ref={element} type={onClick ? 'button' : undefined} className={`image-tile ${selected ? 'selected' : ''}`} onClick={onClick} title={image.name}>
     <span className="thumbnail">{src ? <img src={src} alt="" /> : failed ? <span className="thumbnail-error">无法显示</span> : <ImageIcon size={21} />}{selected && <span className="image-selected"><Check size={13} /></span>}</span>
     <span className="image-name">{image.name}</span>
-  </button>;
+  </Tile>;
+}
+function ImageGrid({ images, selectedIds = [], onSelect }) {
+  const [query, setQuery] = useState('');
+  const [page, setPage] = useState(0);
+  const grid = useRef(null);
+  const matches = useMemo(() => {
+    const term = query.trim().toLocaleLowerCase();
+    return term ? images.filter(image => image.name.toLocaleLowerCase().includes(term)) : images;
+  }, [images, query]);
+  const selected = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const pageSize = 48;
+  const lastPage = Math.max(0, Math.ceil(matches.length / pageSize) - 1);
+  const current = Math.min(page, lastPage);
+  const shown = matches.slice(current * pageSize, (current + 1) * pageSize);
+  const changePage = value => { setPage(value); grid.current?.scrollIntoView({ block: 'start' }); };
+  return <div className="image-browser" ref={grid}>
+    <div className="image-grid-tools"><label className="search"><Search size={15}/><input aria-label="搜索图片" placeholder="搜索图片名称" value={query} onChange={event => { setQuery(event.target.value); setPage(0); }}/></label><span>{matches.length ? `${current * pageSize + 1}-${current * pageSize + shown.length} / ${matches.length}` : '0 张'}</span></div>
+    {shown.length ? <div className="image-grid">{shown.map(image => <ImagePreview key={image.id} image={image} selected={selected.has(image.id)} onClick={onSelect ? () => onSelect(image.id) : undefined}/>)}</div> : <div className="empty compact">没有匹配的图片</div>}
+    {matches.length > pageSize && <div className="image-pagination"><IconButton title="上一页" disabled={current === 0} onClick={() => changePage(current - 1)}><ArrowLeft size={16}/></IconButton><span>{current + 1} / {lastPage + 1}</span><IconButton title="下一页" disabled={current === lastPage} onClick={() => changePage(current + 1)}><ArrowRight size={16}/></IconButton></div>}
+  </div>;
 }
 function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSplit }) {
   const [page, setPage] = useState('exhibitions');
@@ -184,7 +205,7 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
           <label>展会名称<input required maxLength={200} value={editor.name} onChange={e => setEditor({ ...editor, name: e.target.value })}/></label>
           {fields.map(([key, label]) => <label key={key}>{label}{['scope','highlights'].includes(key) ? <textarea rows={3} value={editor.details[key] || ''} onChange={e => setEditor({ ...editor, details: { ...editor.details, [key]: e.target.value } })}/> : <input value={editor.details[key] || ''} onChange={e => setEditor({ ...editor, details: { ...editor.details, [key]: e.target.value } })}/>}</label>)}
           <div className="field-heading"><strong>展会图片</strong><button type="button" className="text-button" onClick={upload} disabled={busy}>添加图片</button></div>
-          {images.length ? <div className="image-grid">{images.map(image => <ImagePreview key={image.id} image={image} selected={editor.imageRefs.some(ref => ref.id === image.id)} onClick={() => setEditor({ ...editor, imageRefs: editor.imageRefs.some(ref => ref.id === image.id) ? editor.imageRefs.filter(ref => ref.id !== image.id) : [...editor.imageRefs, { id: image.id, role: 'scene' }] })}/>)}</div> : <div className="empty compact">暂无图片</div>}
+          {images.length ? <ImageGrid images={images} selectedIds={editor.imageRefs.map(ref => ref.id)} onSelect={id => setEditor({ ...editor, imageRefs: editor.imageRefs.some(ref => ref.id === id) ? editor.imageRefs.filter(ref => ref.id !== id) : [...editor.imageRefs, { id, role: 'scene' }] })}/> : <div className="empty compact">暂无图片</div>}
           {editor.imageRefs.length > 0 && <div className="exhibition-image-roles">{editor.imageRefs.map(ref => <label className="exhibition-image-role" key={ref.id}><span title={images.find(image => image.id === ref.id)?.name}>{images.find(image => image.id === ref.id)?.name || '图片'}</span><select aria-label="图片用途" value={ref.role} onChange={event => setEditor({ ...editor, imageRefs: editor.imageRefs.map(item => item.id === ref.id ? { ...item, role: event.target.value } : item) })}><option value="scene">现场图</option><option value="contact">联系方式图</option><option value="other">其他</option></select></label>)}</div>}
           <div className="form-actions"><button type="button" className="button secondary" disabled={busy} onClick={closeEditor}>取消</button><button className="button primary" disabled={busy}>保存展会</button></div>
         </form>}
@@ -193,7 +214,7 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
           <label>文章标题<input required maxLength={200} value={editor.title} onChange={e => setEditor({ ...editor, title: e.target.value })}/></label>
           <label>文章正文<textarea rows={12} value={editor.body} onChange={e => setEditor({ ...editor, body: e.target.value })}/></label>
           <div className="field-heading"><strong>文章图片</strong><button type="button" className="text-button" onClick={upload}>添加图片</button></div>
-          {images.length ? <div className="image-grid">{images.map(image => <ImagePreview key={image.id} image={image} selected={editor.imageIds.includes(image.id)} onClick={() => setEditor({ ...editor, imageIds: editor.imageIds.includes(image.id) ? editor.imageIds.filter(id => id !== image.id) : [...editor.imageIds, image.id] })}/>)}</div> : <div className="empty compact">暂无图片</div>}
+          {images.length ? <ImageGrid images={images} selectedIds={editor.imageIds} onSelect={id => setEditor({ ...editor, imageIds: editor.imageIds.includes(id) ? editor.imageIds.filter(item => item !== id) : [...editor.imageIds, id] })}/> : <div className="empty compact">暂无图片</div>}
           {editor.imageIds.length > 0 && <div className="ordered-images">{editor.imageIds.map((id, index) => <div className="ordered-image" key={id}><span>{index + 1}. {images.find(image => image.id === id)?.name || '图片'}</span><IconButton title="上移图片" disabled={index === 0} onClick={() => { const ordered = [...editor.imageIds]; [ordered[index - 1], ordered[index]] = [ordered[index], ordered[index - 1]]; setEditor({ ...editor, imageIds: ordered }); }}><ArrowUp size={15}/></IconButton><IconButton title="下移图片" disabled={index === editor.imageIds.length - 1} onClick={() => { const ordered = [...editor.imageIds]; [ordered[index], ordered[index + 1]] = [ordered[index + 1], ordered[index]]; setEditor({ ...editor, imageIds: ordered }); }}><ArrowDown size={15}/></IconButton></div>)}</div>}
           <div className="form-actions"><button type="button" className="button secondary" disabled={busy} onClick={closeEditor}>取消</button><button className="button primary" disabled={busy}>保存文章</button></div>
         </form>}
@@ -248,7 +269,7 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
         {!editor && !generation && !publication && (page === 'exhibitions' || page === 'articles') && <label className="search"><Search size={15}/><input placeholder={page === 'exhibitions' ? '搜索展会、城市或场馆' : '搜索文章'} value={query} onChange={event => setQuery(event.target.value)}/></label>}
         {!editor && !generation && page === 'exhibitions' && <div className="record-list"><div className="list-heading row-heading"><span>全部展会 <span>{shownExhibitions.length}</span></span><button type="button" className="text-button" onClick={importCollection} disabled={busy}>导入原有资料</button></div>{shownExhibitions.length ? shownExhibitions.map(item => <button className="record" key={item.id} onClick={() => setEditor({ ...item, details: { ...item.details }, imageRefs: item.imageRefs.map(ref => ({ ...ref })) })}><span className="record-icon"><BriefcaseBusiness size={17}/></span><span className="record-text"><strong>{item.name}</strong><small>{[item.details.city, item.details.venue].filter(Boolean).join(' · ') || '展会资料'}</small></span><ChevronRight size={16}/></button>) : <div className="empty">暂无展会</div>}</div>}
         {!editor && !generation && !publication && page === 'articles' && <div className="record-list"><div className="list-heading">全部文章 <span>{shownArticles.length}</span></div>{shownArticles.length ? shownArticles.map(item => <div className="article-row" key={item.id}><button className="record" disabled={busy} onClick={() => openArticle(item.id)}><span className="record-icon article-icon"><FileText size={17}/></span><span className="record-text"><strong>{item.title}</strong><small>{exhibitions.find(e => e.id === item.exhibition_id)?.name || '未关联展会'} · 草稿</small></span></button><button type="button" className="text-button" disabled={busy} onClick={() => inspectPublication(item.id)}>发布准备</button></div>) : <div className="empty">暂无文章</div>}</div>}
-        {!editor && page === 'images' && <><div className="list-heading">全部图片 <span>{images.length}</span></div>{images.length ? <div className="image-grid">{images.map(image => <ImagePreview key={image.id} image={image}/>)}</div> : <div className="empty">暂无图片</div>}</>}
+        {!editor && page === 'images' && <><div className="list-heading">全部图片 <span>{images.length}</span></div>{images.length ? <ImageGrid images={images}/> : <div className="empty">暂无图片</div>}</>}
         {page === 'model' && <form className="editor" onSubmit={event => { event.preventDefault(); void perform(async () => { const settings = await api.model('save', { model: model.model.trim(), key: model.key }); setModel({ ...settings, key: '' }); setMessage('模型设置已保存'); }); }}><label>OpenAI 模型名称<input required value={model.model} placeholder="填写模型名称" onChange={event => setModel({ ...model, model: event.target.value })}/></label><label>API 密钥<input type="password" autoComplete="off" value={model.key} placeholder={model.configured ? '已保存，留空保持不变' : '填写 API 密钥'} onChange={event => setModel({ ...model, key: event.target.value })}/></label><p className="model-note">密钥使用系统加密保存在这台电脑。</p><div className="form-actions"><button className="button primary" disabled={busy}>保存设置</button></div></form>}
         {page === 'updates' && <div className="update-page"><div className="update-line"><span>当前版本</span><strong>{update.version || '加载中'}</strong></div>{update.latest && <div className="update-line"><span>最新版本</span><strong>{update.latest}</strong></div>}<p className="model-note" role="status">{({ idle: '检查更新以获取最新版本。', checking: '正在检查更新…', current: '已是最新版本。', available: '发现新版本。', downloading: `正在下载 ${update.progress || 0}%`, downloaded: '更新已下载，可以安装。', error: update.message })[update.phase]}</p><div className="form-actions">{update.phase === 'downloaded' ? <button className="button primary" disabled={updateBusy} onClick={() => updateAction('install')}>安装并重启</button> : <><button className="button secondary" disabled={updateBusy || ['checking', 'downloading'].includes(update.phase)} onClick={() => updateAction('check')}>检查更新</button><button className="button primary" disabled={updateBusy || ['checking', 'downloading'].includes(update.phase)} onClick={() => updateAction('apply')}>一键更新</button></>}</div><div className="agent-card"><strong>本机 AI 控制</strong><p className="model-note">仅本机程序可连接，关闭应用后接入文件会失效。百家号页面不会开放通用修改。</p><button type="button" className="button secondary" onClick={toggleAgentControl}>{agentState.active ? '关闭 AI 控制' : '开启 AI 控制'}</button>{agentState.active && <code>{agentState.metadata}</code>}</div></div>}
       </main>
