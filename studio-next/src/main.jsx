@@ -92,6 +92,7 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
   const [publication, setPublication] = useState(null);
   const [publicationAccount, setPublicationAccount] = useState(null);
   const [preparation, setPreparation] = useState(null);
+  const [insertingBodyImages, setInsertingBodyImages] = useState(false);
   const [pageInspection, setPageInspection] = useState(null);
   const [historyInspection, setHistoryInspection] = useState(null);
   const [resolutionDraft, setResolutionDraft] = useState(null);
@@ -217,6 +218,21 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
     await api.selectPublicationImage(publication.id, index, 'body');
     setMessage('图片已交给百家号，请在上传窗口确认上传和插入结果');
   });
+  const insertRemainingBodyImages = () => void perform(async () => {
+    setPageInspection(null);
+    setInsertingBodyImages(true);
+    try {
+      const result = await api.publicationPrepare('insert-body-images', publication.id);
+      setMessage(result.stopped
+        ? `已核对 ${result.completed} 张正文图。请检查右侧页面后继续。`
+        : '已核对四张正文图的位置与加载状态。请检查图片内容，再设置封面。');
+    } finally {
+      setInsertingBodyImages(false);
+    }
+  });
+  const stopBodyImages = () => {
+    void api.publicationPrepare('stop-body-images', publication.id).catch(error => setMessage(error.message));
+  };
   const term = query.trim().toLocaleLowerCase();
   const shownExhibitions = exhibitions.filter(item => `${item.name} ${item.details.city || ''} ${item.details.venue || ''}`.toLocaleLowerCase().includes(term));
   const shownArticles = articles.filter(item => item.title.toLocaleLowerCase().includes(term));
@@ -331,7 +347,14 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
             </div>
           </form>}
         </section>}
-        {publication && preparation?.articleId === publication.id && <div className="publication-images"><strong>按顺序插入正文图</strong>{['现场图 1', '联系方式图', '现场图 2', '现场图 3'].map((label, index) => <button type="button" className="button secondary" key={label} disabled={busy || publication.warnings.length > 0} onClick={() => prepareBodyImage(index)}>{label}</button>)}</div>}
+        {publication && preparation?.articleId === publication.id && <div className="publication-images">
+          <strong>按顺序插入正文图</strong>
+          <p className="model-note">在右侧确认每张图片，应用会检查位置和加载状态，再打开下一张的上传窗口。</p>
+          {insertingBodyImages
+            ? <button type="button" className="button secondary" onClick={stopBodyImages}>停止连续插图</button>
+            : <button type="button" className="button primary" disabled={busy || publication.warnings.length > 0} onClick={insertRemainingBodyImages}>连续插入正文图</button>}
+          {['现场图 1', '联系方式图', '现场图 2', '现场图 3'].map((label, index) => <button type="button" className="button secondary" key={label} disabled={busy || publication.warnings.length > 0} onClick={() => prepareBodyImage(index)}>{label}</button>)}
+        </div>}
         {publication && preparation?.articleId === publication.id && <div className="publication-images"><button type="button" className="button primary" disabled={busy || publication.warnings.length > 0} onClick={submitPublication}>提交一次</button></div>}
         {publication && !preparation && <div className="publication-images"><button type="button" className="button primary" disabled={busy || publication.warnings.length > 0} onClick={startAndFill}>开始并填写标题正文</button></div>}
         {publication && preparation?.articleId === publication.id && <div className="publication-images">
@@ -358,7 +381,18 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
           const events = stageEvents.filter(event => stage.keys.includes(event.step));
           const latest = events.at(-1);
           const allDone = stage.keys.every(key => events.filter(event => event.step === key).at(-1)?.phase === 'success');
-          const status = latest?.phase === 'error' ? '未完成' : latest?.phase === 'running' ? '进行中' : stage.keys[0] === 'submit' && latest?.message === '已取消提交' ? '已取消' : allDone ? (stage.keys[0].startsWith('body-image') || stage.keys[0].startsWith('cover-image') ? '等待页面确认' : stage.keys[0] === 'submit' ? '结果待核实' : '步骤已执行') : latest ? '部分执行' : '未执行';
+          const isBody = stage.keys[0].startsWith('body-image');
+          const bodyVerified = isBody && allDone && stage.keys.every(key =>
+            events.findLast(event => event.step === key)?.message.endsWith('位置与加载已核对')
+          );
+          let status = latest ? '部分执行' : '未执行';
+          if (latest?.phase === 'idle') status = '已停止';
+          else if (latest?.phase === 'error') status = '未完成';
+          else if (latest?.phase === 'running') status = '进行中';
+          else if (stage.keys[0] === 'submit' && latest?.message === '已取消提交') status = '已取消';
+          else if (bodyVerified) status = '位置与加载已核对';
+          else if (allDone && (isBody || stage.keys[0].startsWith('cover-image'))) status = '等待页面确认';
+          else if (allDone) status = stage.keys[0] === 'submit' ? '结果待核实' : '步骤已执行';
           return <li key={stage.label}><span>{stage.label}</span><small>{status}</small></li>;
         })}</ol></section>}
         {page === 'publish' && automationEvents.length > 0 && <section className="automation-history" aria-label="浏览器操作记录"><h2>操作记录</h2><ol>{automationEvents.slice(-12).map(event => <li key={event.id}><span className={`automation-indicator ${event.phase}`}/><div><strong>{automationStepName(event.step)}</strong><span>{event.message || automationLabels[event.phase]}</span></div><time dateTime={event.time}>{new Date(event.time).toLocaleTimeString('zh-CN', { hour12: false })}</time></li>)}</ol></section>}

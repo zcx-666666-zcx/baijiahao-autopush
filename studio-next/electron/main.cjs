@@ -140,15 +140,16 @@ async function showAutomationPointer(web, x, y, label) {
   })()`;
   try { await web.executeJavaScriptInIsolatedWorld(142002, [{ code: source }]); } catch {}
 }
-async function reportAutomation(step, label, operation, success = '已完成') {
+async function reportAutomation(step, label, operation, success = '已完成', finishPhase = () => 'success') {
   const tabId = currentTab;
   automationEvent(step, 'running', label, tabId);
   showAutomationStatus(tabId, 'running', label);
   try {
     const result = await operation();
     const message = typeof success === 'function' ? success(result) : success;
-    automationEvent(step, 'success', message, tabId);
-    showAutomationStatus(tabId, 'success', message);
+    const phase = finishPhase(result);
+    automationEvent(step, phase, message, tabId);
+    showAutomationStatus(tabId, phase, message);
     return result;
   } catch (error) {
     automationEvent(step, 'error', error.message || '操作未完成', tabId);
@@ -156,6 +157,7 @@ async function reportAutomation(step, label, operation, success = '已完成') {
     throw error;
   }
 }
+const wait = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 function layout() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const [width, height] = mainWindow.getContentSize();
@@ -336,6 +338,7 @@ let selectingImage = false;
 let openingImage = false;
 let preparation = null;
 let preparationBusy = false;
+let bodyImageSequence = null;
 async function verifyPreparation(articleId) {
   const current = preparation;
   if (!current || current.articleId !== articleId) throw new Error('请先开始该文章的发布准备');
@@ -397,7 +400,7 @@ async function openBodyImageDialog(articleId, index) {
       if (normalize(titles[0].innerText) !== normalize(expected.title) || expected.paragraphs.length !== 4 || blocks.length !== 4 || blocks.some((element, i) => !['P','DIV'].includes(element.tagName) || normalize(element.innerText) !== normalize(expected.paragraphs[i]))) return {error:'标题或正文与本地不一致，请先核对'};
       const images = [...body.querySelectorAll('img')];
       if (images.length !== expected.index) return {error:'正文图片数量与选择的顺序不一致，请先核对'};
-      const after = (first, second) => Boolean(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING);
+      const after = (first, second) => !first.contains(second) && !second.contains(first) && Boolean(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING);
       const placement = [[0,1],[0,1],[1,2],[2,3]];
       for (let i = 0; i < images.length; i++) {
         const [left, right] = placement[i];
@@ -413,13 +416,21 @@ async function openBodyImageDialog(articleId, index) {
       const selection = inner.getSelection(); selection.removeAllRanges(); selection.addRange(range);
       const rect = controls[0].getBoundingClientRect();
       if (rect.width < 1 || rect.height < 1 || rect.left < 0 || rect.top < 0 || rect.right > innerWidth || rect.bottom > innerHeight) return {error:'请先将正文工具栏滚动到可见区域'};
-      return {x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2)};
+      const x = Math.round(rect.left + rect.width / 2), y = Math.round(rect.top + rect.height / 2);
+      const hit = document.elementFromPoint(x, y);
+      if (!hit || !controls[0].contains(hit)) return {error:'图片工具栏被遮挡，请检查页面'};
+      return {x, y};
     })()`;
     const target = await current.web.executeJavaScript(source, true);
     if (target?.error) throw new Error(target.error);
     if (!Number.isInteger(target?.x) || !Number.isInteger(target?.y)) throw new Error('无法定位图片工具');
     await showAutomationPointer(current.web, target.x, target.y, '打开图片上传');
     await verifyPreparation(articleId);
+    const finalTarget = await current.web.executeJavaScript(source, true);
+    if (finalTarget?.error) throw new Error(finalTarget.error);
+    if (tabs.get(currentTab) !== current.tab || current.tab.documentVersion !== current.documentVersion || finalTarget?.x !== target.x || finalTarget?.y !== target.y) {
+      throw new Error('图片工具位置已变化，请重新核对页面');
+    }
     current.web.sendInputEvent({ type: 'mouseDown', x: target.x, y: target.y, button: 'left', clickCount: 1 });
     current.web.sendInputEvent({ type: 'mouseUp', x: target.x, y: target.y, button: 'left', clickCount: 1 });
     const opened = await current.web.executeJavaScript(`new Promise(resolve => {
@@ -434,20 +445,20 @@ async function openBodyImageDialog(articleId, index) {
     return true;
   } finally { openingImage = false; }
 }
-async function inspectPreparedPage(articleId, alreadyLocked = false, articleSnapshot = null) {
+async function inspectPreparedPage(articleId, alreadyLocked = false, articleSnapshot = null, waitForImages = false) {
   if (!alreadyLocked && (preparationBusy || preparingText || selectingImage || openingImage)) throw new Error('正在处理文章，请稍候');
   if (!alreadyLocked) preparationBusy = true;
   try {
     const current = await verifyPreparation(articleId);
     const article = articleSnapshot || (await db('getPreparation', { id: current.id, accountId: current.accountId })).article;
     await verifyPreparation(articleId);
-    const expected = { title: article.title, paragraphs: article.body.split(/\n\s*\n/).map(value => value.trim()).filter(Boolean) };
+    const expected = { title: article.title, paragraphs: article.body.split(/\n\s*\n/).map(value => value.trim()).filter(Boolean), waitForImages };
     const source = `(() => {
       const expected = ${JSON.stringify(expected).replace(/</g, '\\u003c')};
       const url = new URL(location.href);
       if (url.origin !== 'https://baijiahao.baidu.com' || url.pathname !== '/builder/rc/edit' || url.searchParams.get('type') !== 'news') return {error:'页面已切换'};
       const visible = element => !!element && element.getClientRects().length > 0;
-      if ([...document.querySelectorAll('[role="dialog"]')].some(visible)) return {error:'请先关闭编辑页弹窗'};
+      if ([...document.querySelectorAll('[role="dialog"]')].some(visible)) return expected.waitForImages ? {waitingForDialog: true} : {error:'请先关闭编辑页弹窗'};
       const titles = [...document.querySelectorAll('[contenteditable="true"]')].filter(visible);
       const frame = document.querySelector('iframe#ueditor_0');
       const body = frame?.contentDocument?.body;
@@ -457,10 +468,11 @@ async function inspectPreparedPage(articleId, alreadyLocked = false, articleSnap
       const titleMatches = normalize(titles[0].innerText) === normalize(expected.title);
       const textMatches = blocks.length === expected.paragraphs.length && blocks.every((element, index) => ['P','DIV'].includes(element.tagName) && normalize(element.innerText) === normalize(expected.paragraphs[index]));
       const images = [...body.querySelectorAll('img')];
-      const bodyImagesLoaded = images.length === 4 && images.every(image => image.complete && image.naturalWidth > 0 && image.naturalHeight > 0);
-      const after = (first, second) => Boolean(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING);
+      const imagesLoaded = images.every(image => image.complete && image.naturalWidth > 0 && image.naturalHeight > 0);
+      const bodyImagesLoaded = images.length === 4 && imagesLoaded;
+      const after = (first, second) => !first.contains(second) && !second.contains(first) && Boolean(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING);
       const positions = [[0,1],[0,1],[1,2],[2,3]];
-      const imagePositionsMatch = blocks.length === 4 && images.length === 4 && images.every((image, index) => {
+      const positionsMatch = blocks.length === 4 && images.length <= 4 && images.every((image, index) => {
         const [left, right] = positions[index];
         return after(blocks[left], image) && after(image, blocks[right]) && (!index || after(images[index - 1], image));
       });
@@ -479,13 +491,15 @@ async function inspectPreparedPage(articleId, alreadyLocked = false, articleSnap
         const boxes = labels[0].querySelectorAll('input[type="checkbox"]');
         return boxes.length === 1 && !boxes[0].disabled ? boxes[0].checked : null;
       };
-      return {titleMatches, textMatches, paragraphs: blocks.length, images: images.length, imagePositionsMatch, bodyImagesLoaded,
+      return {titleMatches, textMatches, paragraphs: blocks.length, images: images.length, positionsMatch, imagesLoaded,
+        imagePositionsMatch: images.length === 4 && positionsMatch, bodyImagesLoaded,
         threeCovers: cover && visible(cover.closest('label')) ? cover.checked : null, emptyCovers, coversLoaded,
         autoVideo: optionState('.ttv'), autoPodcast: optionState('.ai_tts'), aiDeclaration: optionState('.aigc_bjh_status')};
     })()`;
     const result = await current.web.executeJavaScript(source);
     await verifyPreparation(articleId);
     if (result?.error) throw new Error(result.error);
+    if (waitForImages && result?.waitingForDialog === true) return result;
     if (!result || typeof result.titleMatches !== 'boolean' || typeof result.textMatches !== 'boolean' || !Number.isInteger(result.images) || !Number.isInteger(result.paragraphs)) throw new Error('页面内容无法确认');
     return result;
   } finally { if (!alreadyLocked) preparationBusy = false; }
@@ -651,6 +665,61 @@ async function selectPublicationImage(articleId, index, kind) {
     selectingImage = false;
   }
 }
+async function insertBodyImages(articleId) {
+  if (bodyImageSequence || preparationBusy || preparingText || selectingImage || openingImage || resolvingHistory) {
+    throw new Error('正在处理文章，请稍候');
+  }
+  const sequence = { stopped: false };
+  bodyImageSequence = sequence;
+  try {
+    const current = await verifyPreparation(articleId);
+    const { article } = await db('getPreparation', { id: current.id, accountId: current.accountId });
+    const inspect = () => inspectPreparedPage(articleId, true, article, true);
+    const check = page => {
+      if (!page.titleMatches || !page.textMatches || !page.positionsMatch) {
+        throw new Error('标题、正文或已有图片位置与预期不符，请在右侧核对');
+      }
+    };
+    const initial = await inspect();
+    if (initial.waitingForDialog) throw new Error('请先处理右侧已打开的弹窗');
+    check(initial);
+    if (!initial.imagesLoaded) throw new Error('请等待已有正文图片加载');
+    let completed = initial.images;
+    for (let index = 0; index < initial.images; index++) {
+      automationEvent(`body-image-${index + 1}`, 'success', '页面已有图片，位置与加载已核对', current.tab.id);
+    }
+    for (let index = completed; index < 4 && !sequence.stopped; index++) {
+      const step = `body-image-${index + 1}`;
+      const inserted = await reportAutomation(step, `打开正文图 ${index + 1} 的上传窗口`, async () => {
+        await openBodyImageDialog(articleId, index);
+        if (sequence.stopped) return false;
+        await selectPublicationImage(articleId, index, 'body');
+        const message = `请在右侧确认插入正文图 ${index + 1}`;
+        automationEvent(step, 'running', message, current.tab.id);
+        showAutomationStatus(current.tab.id, 'running', message);
+        const deadline = Date.now() + 90_000;
+        while (!sequence.stopped && Date.now() < deadline) {
+          const page = await inspect();
+          if (sequence.stopped) return false;
+          if (!page.waitingForDialog) {
+            check(page);
+            if (page.images < index || page.images > index + 1) throw new Error('正文图片数量已变化，请在右侧核对');
+            if (page.images === index + 1 && page.imagesLoaded) return true;
+          }
+          await wait(800);
+        }
+        if (sequence.stopped) return false;
+        throw new Error('未等到图片插入和加载，请检查右侧页面后再继续');
+      }, result => result ? '图片已插入，位置与加载已核对' : '已停止等待，请检查右侧页面',
+      result => result ? 'success' : 'idle');
+      if (!inserted) break;
+      completed++;
+    }
+    return { completed, stopped: sequence.stopped };
+  } finally {
+    bodyImageSequence = null;
+  }
+}
 async function preparePublicationText(articleId) {
   if (preparingText || selectingImage || preparationBusy || openingImage) throw new Error('正在处理文章，请稍候');
   const tab = tabs.get(currentTab);
@@ -743,6 +812,7 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle('studio:prepare-text', (event, articleId) => {
     if (!trusted(event) || typeof articleId !== 'string' || articleId.length > 128) throw new Error('操作不可用');
+    if (bodyImageSequence) throw new Error('正文图片正在插入');
     return reportAutomation('text', '填写标题和正文', () => preparePublicationText(articleId), '标题和正文已填写，请核对页面');
   });
   ipcMain.handle('studio:publication-account', event => {
@@ -762,8 +832,17 @@ app.whenReady().then(async () => {
     return resolveSubmitted(articleId, attemptId, workId, platformStatus, notes);
   });
   ipcMain.handle('studio:publication-prepare', (event, action, articleId) => {
-    if (!trusted(event) || !['start', 'cancel', 'state', 'inspect', 'disable-media', 'submit'].includes(action)) throw new Error('操作不可用');
+    if (!trusted(event) || !['start', 'cancel', 'state', 'inspect', 'disable-media', 'submit', 'insert-body-images', 'stop-body-images'].includes(action)) throw new Error('操作不可用');
     if (action === 'state') return preparation ? { articleId: preparation.articleId, suffix: preparation.accountId.slice(-8) } : null;
+    if (action === 'stop-body-images') {
+      if (bodyImageSequence && preparation?.articleId === articleId) bodyImageSequence.stopped = true;
+      return;
+    }
+    if (bodyImageSequence) throw new Error('正文图片正在插入');
+    if (action === 'insert-body-images') {
+      if (typeof articleId !== 'string' || articleId.length > 128) throw new Error('操作不可用');
+      return insertBodyImages(articleId);
+    }
     if (action === 'inspect') {
       if (typeof articleId !== 'string' || articleId.length > 128) throw new Error('操作不可用');
       return reportAutomation('inspect', '核对页面内容', () => inspectPreparedPage(articleId), '页面状态已读取，请检查核对结果');
@@ -784,10 +863,12 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle('studio:select-publication-image', (event, articleId, index, kind) => {
     if (!trusted(event) || typeof articleId !== 'string' || articleId.length > 128 || !Number.isInteger(index) || index < 0 || index > 3 || !['body', 'cover'].includes(kind)) throw new Error('操作不可用');
+    if (bodyImageSequence) throw new Error('正文图片正在插入');
     return reportAutomation(kind === 'body' ? `body-image-${index + 1}` : `cover-image-${index + 1}`, kind === 'body' ? `选择正文图片 ${index + 1}` : '选择封面图片', () => selectPublicationImage(articleId, index, kind), '图片已交给上传控件，等待页面确认');
   });
   ipcMain.handle('studio:open-body-image', (event, articleId, index) => {
     if (!trusted(event) || typeof articleId !== 'string' || articleId.length > 128 || !Number.isInteger(index) || index < 0 || index > 3) throw new Error('操作不可用');
+    if (bodyImageSequence) throw new Error('正文图片正在插入');
     return reportAutomation(`body-image-${index + 1}`, `打开正文图片 ${index + 1} 上传窗口`, () => openBodyImageDialog(articleId, index), '上传窗口已打开');
   });
   const generation = createGeneration({ directory: path.join(app.getPath('userData'), 'workspace'), safeStorage });
