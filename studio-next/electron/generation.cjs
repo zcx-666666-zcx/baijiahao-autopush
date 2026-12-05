@@ -35,7 +35,13 @@ function createGeneration({ directory, safeStorage }) {
       if (!exhibition || typeof exhibition.name !== 'string' || !exhibition.name.trim()) throw new Error('请选择展会');
       if (typeof notes !== 'string' || notes.length > 6000) throw new Error('补充要求过长');
       if (!Array.isArray(priorTitles) || priorTitles.length > 19 || priorTitles.some(title => typeof title !== 'string' || !title.trim() || title.length > 200)) throw new Error('已生成标题无效');
-      const content = JSON.stringify({ exhibition, notes, priorTitles });
+      const facts = { name: exhibition.name.trim() };
+      for (const key of ['city', 'venue', 'address', 'start', 'end', 'organizer', 'scale', 'scope', 'highlights']) {
+        const value = Object.hasOwn(exhibition, key) ? exhibition[key] : key === 'start' ? exhibition.start_time : key === 'end' ? exhibition.end_time : undefined;
+        if (value !== undefined && value !== null && typeof value !== 'string') throw new Error('展会资料格式无效');
+        if (typeof value === 'string' && value.trim()) facts[key] = value.trim();
+      }
+      const content = JSON.stringify({ exhibition: facts, notes, priorTitles });
       if (content.length > 30000) throw new Error('展会资料过长');
       let response;
       try {

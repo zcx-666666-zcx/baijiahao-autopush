@@ -14,7 +14,7 @@ const pages = [
 ];
 const fields = [
   ['city', '城市'], ['venue', '场馆'], ['address', '详细地址'], ['start', '开始日期'], ['end', '结束日期'],
-  ['organizer', '主办单位'], ['scope', '展品范围'], ['highlights', '展会亮点'],
+  ['organizer', '主办单位'], ['scale', '展会规模'], ['scope', '展品范围'], ['highlights', '展会亮点'],
 ];
 const blankExhibition = () => ({ name: '', details: Object.fromEntries(fields.map(([key]) => [key, ''])), imageRefs: [] });
 const blankArticle = () => ({ title: '', body: '', exhibitionId: '', imageIds: [] });
@@ -233,7 +233,7 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
             for (let index = 0; index < count; index++) {
               if (stopGeneration.current) break;
               setGenerationProgress({ completed, count, stopping: false });
-              const draft = await api.model('generate', { exhibition: { name: selected.name, ...selected.details }, notes: generation.notes, priorTitles });
+              const draft = await api.model('generate', { exhibition: { ...selected.details, name: selected.name }, notes: generation.notes, priorTitles });
               const imageIds = scene.length >= 3 && contact ? [scene[index % scene.length].id, contact.id, scene[(index + 1) % scene.length].id, scene[(index + 2) % scene.length].id] : [];
               const article = { ...blankArticle(), ...draft, exhibitionId: selected.id, imageIds, aiGenerated: true };
               if (count === 1) {
