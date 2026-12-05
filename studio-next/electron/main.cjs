@@ -3,6 +3,7 @@
 const { app, BrowserWindow, WebContentsView, ipcMain, dialog, session, safeStorage, nativeImage } = require('electron');
 const { Worker } = require('node:worker_threads');
 const { randomUUID, createHash } = require('node:crypto');
+const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { createGeneration } = require('./generation.cjs');
@@ -10,6 +11,13 @@ const { autoUpdater } = require('electron-updater');
 const { createUpdater } = require('./updater.cjs');
 const { startAgentControl } = require('./agent-control.cjs');
 const { verifyPublicArticle } = require('./publication-public-check.cjs');
+
+function startupLog(message) {
+  try {
+    const line = `${new Date().toISOString()} ${message}\n`;
+    fs.appendFileSync(path.join(app.getPath('userData'), 'startup.log'), line);
+  } catch {}
+}
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -1024,6 +1032,35 @@ async function preparePublicationText(articleId) {
 }
 
 app.whenReady().then(async () => {
+  startupLog('app-ready');
+  session.fromPartition('persist:studio-sites').setPermissionRequestHandler((_web, _permission, callback) => callback(false));
+  mainWindow = new BrowserWindow({
+    width: 1500,
+    height: 920,
+    minWidth: 900,
+    minHeight: 600,
+    title: '展会云',
+    show: false,
+    backgroundColor: '#f4f7f7',
+    autoHideMenuBar: true,
+    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false }
+  });
+  mainWindow.setMenuBarVisibility(false);
+  mainWindow.once('ready-to-show', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.show();
+    mainWindow.focus();
+    startupLog('ready-to-show');
+  });
+  setTimeout(() => {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+      mainWindow.show();
+      mainWindow.focus();
+      startupLog('show-fallback');
+    }
+  }, 2500);
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', event => event.preventDefault());
   database = new Worker(path.join(__dirname, 'database.cjs'), { workerData: { directory: path.join(app.getPath('userData'), 'workspace') } });
   database.on('message', ({ id, value, error }) => {
     const request = pending.get(id); if (!request) return; pending.delete(id);
@@ -1032,15 +1069,15 @@ app.whenReady().then(async () => {
   const failDatabase = error => { databaseError = error; for (const request of pending.values()) request.reject(error); pending.clear(); };
   database.on('error', failDatabase);
   database.on('exit', () => failDatabase(new Error('本地资料服务已停止，请重启应用')));
-  await db('recoverPublications');
-  session.fromPartition('persist:studio-sites').setPermissionRequestHandler((_web, _permission, callback) => callback(false));
-  mainWindow = new BrowserWindow({ width: 1500, height: 920, minWidth: 900, minHeight: 600, title: '展会云',
-    autoHideMenuBar: true,
-    ...(process.platform === 'win32' ? { titleBarStyle: 'hidden', titleBarOverlay: { color: '#f4f7f7', symbolColor: '#304447', height: 40 } } : {}),
-    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false } });
-  mainWindow.setMenuBarVisibility(false);
-  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  mainWindow.webContents.on('will-navigate', event => event.preventDefault());
+  try {
+    await Promise.race([
+      db('recoverPublications'),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('本地资料恢复超时')), 15000))
+    ]);
+    startupLog('recover-ok');
+  } catch (error) {
+    startupLog(`recover-fail ${error.message}`);
+  }
   ipcMain.on('studio:work-status', (event, status) => {
     if (!trusted(event) || !status || typeof status.unsaved !== 'boolean' || typeof status.busy !== 'boolean') return;
     workStatus = { unsaved: status.unsaved, busy: status.busy };
@@ -1240,8 +1277,19 @@ app.whenReady().then(async () => {
       .catch(() => {})
       .finally(() => { closePromptOpen = false; });
   });
-  mainWindow.on('closed', () => { void agentControl?.close(); for (const tab of tabs.values()) tab.view.webContents.close(); tabs.clear(); void database.terminate(); });
+  mainWindow.on('closed', () => { void agentControl?.close(); for (const tab of tabs.values()) tab.view.webContents.close(); tabs.clear(); void database?.terminate(); });
   await mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
+  startupLog('ui-loaded');
   await addTab();
-}).catch(error => { dialog.showErrorBox('展会云无法启动', error.message); app.quit(); });
+  startupLog('tab-ready');
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.show();
+    mainWindow.focus();
+    startupLog(`visible=${mainWindow.isVisible()} bounds=${JSON.stringify(mainWindow.getBounds())}`);
+  }
+}).catch(error => {
+  startupLog(`fatal ${error?.message || error}`);
+  dialog.showErrorBox('展会云无法启动', error?.message || String(error));
+  app.quit();
+});
 app.on('window-all-closed', () => app.quit());
