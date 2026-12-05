@@ -18,7 +18,8 @@ const fields = [
 ];
 const blankExhibition = () => ({ name: '', details: Object.fromEntries(fields.map(([key]) => [key, ''])), imageRefs: [] });
 const blankArticle = () => ({ title: '', body: '', exhibitionId: '', imageIds: [] });
-const attemptLabels = { preparing: '准备中', submitting: '提交中', unknown: '结果待核实', confirmed: '已确认', cancelled: '已结束' };
+const attemptLabels = { preparing: '准备中', submitting: '提交中', unknown: '结果待核实', confirmed: '已核对提交', cancelled: '已结束' };
+const platformStatusLabels = { submitted: '待发布', review: '审核中', published: '已发布' };
 const attemptTime = value => { const date = new Date(value); return Number.isNaN(date.valueOf()) ? '时间不可用' : date.toLocaleString('zh-CN', { hour12: false }); };
 const automationLabels = { running: '进行中', success: '已完成', error: '未完成', idle: '已停止' };
 const automationSteps = {
@@ -180,15 +181,18 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
     const result = await api.publicationHistory(publication.id, attemptId);
     setHistoryInspection({ attemptId, ...result });
   });
-  const resolveNotPublished = event => {
+  const saveResolution = event => {
     event.preventDefault();
     if (!resolutionDraft?.confirmed) return;
     void perform(async () => {
-      const result = await api.resolveNotPublished(publication.id, resolutionDraft.attemptId, resolutionDraft.notes);
+      const { attemptId, candidate, notes } = resolutionDraft;
+      const result = candidate
+        ? await api.resolveSubmitted(publication.id, attemptId, candidate.id, candidate.platformStatus, notes)
+        : await api.resolveNotPublished(publication.id, attemptId, notes);
       if (result?.cancelled) return;
       setPublication(await api.data('publicationPreview', publication.id));
       setHistoryInspection(null); setResolutionDraft(null);
-      setMessage('已记录人工核对结果；请再次检查文章后再准备发布');
+      setMessage(candidate ? '已保存作品核对记录，文章仍受防重复发布保护' : '已记录人工核对结果，请再次检查文章后再准备发布');
     });
   };
   const disableMedia = () => void perform(async () => {
@@ -218,6 +222,10 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
   const shownArticles = articles.filter(item => item.title.toLocaleLowerCase().includes(term));
   const stageStart = automationEvents.findLastIndex(event => event.step === 'start' && event.phase === 'running');
   const stageEvents = stageStart < 0 ? [] : automationEvents.slice(stageStart);
+  const resolvedAttempts = publication?.attempts?.filter(attempt => attempt.confirmed_work_id || attempt.resolution === 'user_confirmed_not_published') ?? [];
+  const confirmableWorks = historyInspection?.truncated ? [] : (historyInspection?.candidates ?? []).filter(
+    item => item.platformStatus && historyInspection.candidates.filter(other => other.id === item.id).length === 1
+  );
   return <section className="workspace">
     <header className="workspace-top"><div className="brand"><span className="brand-mark"><LayoutPanelTop size={17}/></span><strong>展会云</strong><span>工作台</span></div><div className="top-actions">{showSplit && <><IconButton title="展开工作区" onClick={onFull}><Maximize2 size={16}/></IconButton><IconButton title="收起工作区" onClick={onCollapse}><PanelLeftClose size={16}/></IconButton></>}</div></header>
     <div className="workspace-content">
@@ -288,8 +296,41 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
         {publication && <section className="publication-preview"><h2>{publication.title}</h2><div className="publication-stats"><span>正文 {publication.paragraphs} 段</span><span>图片 {publication.images} 张</span></div>{publication.warnings.length ? <div className="publication-warning">{publication.warnings.map((warning, index) => <p key={index}>{warning}</p>)}</div> : <p className="publication-ready">本地格式检查通过，请核对事实与图片内容。</p>}<p className="model-note">先打开百家号并登录，再填写标题和正文。百家号可能自动保存草稿；图片、封面和发布仍需核对。</p><div className="form-actions"><button type="button" className="button secondary" disabled={Boolean(preparation)} onClick={onOpenPublisher}>打开百家号</button><button type="button" className="button secondary" disabled={busy} onClick={inspectAccount}>识别账号</button>{!preparation && <button type="button" className="button primary" disabled={busy || publication.warnings.length > 0} onClick={startPreparation}>开始准备</button>}<button type="button" className="button primary" disabled={busy || !preparation || preparation.articleId !== publication.id || publication.warnings.length > 0} onClick={prepareText}>填写标题和正文</button></div>{publicationAccount && <p className="model-note">上次识别的校验码 {publicationAccount.suffix}；请在百家号页面确认账号名称。</p>}<div className="publication-images"><strong>文章图片</strong><p className="model-note">在百家号打开本地图片弹窗后选择图片，并在页面确认上传和插入。</p>{['现场图 1', '联系方式图', '现场图 2', '现场图 3'].map((label, index) => <button type="button" className="button secondary" key={label} disabled={busy || !preparation || preparation.articleId !== publication.id || publication.warnings.length > 0} onClick={() => selectPublicationImage(index, 'body')}>{label}</button>)}</div><div className="publication-images"><strong>三图封面</strong><p className="model-note">在百家号选择三图，依次打开封面弹窗并选择现场图；每张图片需在页面裁剪和确认。</p>{[0, 2, 3].map((index, position) => <button type="button" className="button secondary" key={index} disabled={busy || !preparation || preparation.articleId !== publication.id || publication.warnings.length > 0} onClick={() => selectPublicationImage(index, 'cover')}>封面 {position + 1}</button>)}</div></section>}
         {publication?.aiGenerated && <div className="publication-warning" role="status"><p>这篇文章由本机模型生成。请按文章实际内容核对百家号的 AI 内容声明{pageInspection?.aiDeclaration === true ? '；当前页面已勾选。' : pageInspection?.aiDeclaration === false ? '；当前页面未勾选。' : '；当前声明状态尚未确认。'}</p></div>}
         {publication?.attempts?.length > 0 && <section className="publication-records" aria-label="本机发布记录"><h2>本机发布记录</h2>{publication.attempts.map(attempt => <div key={attempt.id}><div className="publication-record"><span><strong>{attemptLabels[attempt.state] || '状态未知'}</strong><small>账号校验码 {attempt.account_suffix || '不可用'}</small></span><time dateTime={attempt.updated_at}>{attemptTime(attempt.updated_at)}</time></div>{['unknown','submitting'].includes(attempt.state) && <div className="reconcile-actions"><button type="button" className="button secondary" disabled={busy || Boolean(preparation)} onClick={onOpenHistory}>打开作品管理</button><button type="button" className="button secondary" disabled={busy || Boolean(preparation)} onClick={() => inspectHistory(attempt.id)}>核对当前页</button></div>}{historyInspection?.attemptId === attempt.id && <div className="page-inspection" role="status"><p>{historyInspection.loaded ? '检查时当前页完全同名的作品：' : '页面为空或尚未加载，不能确认结果。'}</p>{historyInspection.candidates.map((item, index) => <p key={`${item.id}-${index}`}>作品 ID {item.id}：{item.status}</p>)}{historyInspection.loaded && !historyInspection.candidates.length && <p>检查时当前页没有找到同名作品。</p>}{historyInspection.truncated && <p>仅显示前 10 项。</p>}<p className="model-note">仅检查当时的当前页；同名作品也可能是历史记录。请核对账号、时间及内容，并检查其他页面和草稿。此操作不会更改发布状态。</p></div>}</div>)}{publication.attempts.some(attempt => attempt.state === 'unknown' || attempt.state === 'submitting') && <p className="model-note">请在百家号核实作品和草稿，核实前不要重复发布。</p>}</section>}
-        {publication?.attempts?.some(attempt => attempt.resolution === 'user_confirmed_not_published') && <section className="publication-records"><h2>人工核对记录</h2>{publication.attempts.filter(attempt => attempt.resolution === 'user_confirmed_not_published').map(attempt => <div className="page-inspection" key={attempt.id}><strong>用户确认未发布</strong><p>{attempt.resolution_notes}</p><small>{attemptTime(attempt.resolved_at)}</small></div>)}</section>}
-        {publication && historyInspection?.loaded && publication.attempts.some(attempt => attempt.id === historyInspection.attemptId && attempt.state === 'unknown') && !preparation && <section className="publication-records"><h2>记录人工核对</h2><p className="model-note">检查当前页不能证明未发布。请在百家号核对该账号的作品、待发布、审核及草稿后再填写。</p>{resolutionDraft?.attemptId !== historyInspection.attemptId ? <button type="button" className="button secondary" disabled={busy} onClick={() => setResolutionDraft({ attemptId: historyInspection.attemptId, notes: '', confirmed: false })}>填写核对结果</button> : <form className="editor" onSubmit={resolveNotPublished}><label>核对说明<textarea required minLength={10} maxLength={500} rows={3} value={resolutionDraft.notes} onChange={event => setResolutionDraft({ ...resolutionDraft, notes: event.target.value })} placeholder="记录核对的账号、范围与结果"/></label><label className="resolution-check"><input type="checkbox" checked={resolutionDraft.confirmed} onChange={event => setResolutionDraft({ ...resolutionDraft, confirmed: event.target.checked })}/><span>我已核对，确认本次没有提交或发布该文章</span></label><div className="form-actions"><button type="button" className="button secondary" disabled={busy} onClick={() => setResolutionDraft(null)}>取消</button><button className="button primary" disabled={busy || !resolutionDraft.confirmed || resolutionDraft.notes.trim().length < 10}>记录并结束阻塞</button></div></form>}</section>}
+        {resolvedAttempts.length > 0 && <section className="publication-records">
+          <h2>人工核对记录</h2>
+          {resolvedAttempts.map(attempt => <div className="page-inspection" key={attempt.id}>
+            <strong>{attempt.confirmed_work_id ? `作品管理状态 ${platformStatusLabels[attempt.confirmed_platform_status]}` : '用户确认未发布'}</strong>
+            {attempt.confirmed_work_id && <p>作品 ID {attempt.confirmed_work_id} · 公开页面未核验</p>}
+            <p>{attempt.confirmed_work_id ? attempt.confirmation_notes : attempt.resolution_notes}</p>
+            <small>{attemptTime(attempt.confirmed_at || attempt.resolved_at)}</small>
+          </div>)}
+        </section>}
+        {publication && historyInspection?.loaded && publication.attempts.some(attempt => attempt.id === historyInspection.attemptId && attempt.state === 'unknown') && !preparation && <section className="publication-records">
+          <h2>记录人工核对</h2>
+          {resolutionDraft?.attemptId !== historyInspection.attemptId ? <>
+            <p className="model-note">同名作品可能来自历史提交。请核对账号、内容及提交时间。确认未提交前，请检查作品、待发布、审核和草稿。</p>
+            <div className="reconcile-actions">
+              {confirmableWorks.map(candidate => <button type="button" className="button secondary" key={candidate.id} disabled={busy}
+                onClick={() => setResolutionDraft({ attemptId: historyInspection.attemptId, candidate, notes: '', confirmed: false })}>
+                确认作品 {candidate.id}
+              </button>)}
+              <button type="button" className="button secondary" disabled={busy}
+                onClick={() => setResolutionDraft({ attemptId: historyInspection.attemptId, candidate: null, notes: '', confirmed: false })}>记录未提交</button>
+            </div>
+          </> : <form className="editor" onSubmit={saveResolution}>
+            {resolutionDraft.candidate && <p className="model-note">作品 ID {resolutionDraft.candidate.id} · {resolutionDraft.candidate.status}</p>}
+            <label>核对说明<textarea required minLength={10} maxLength={500} rows={3} disabled={busy} value={resolutionDraft.notes}
+              onChange={event => setResolutionDraft({ ...resolutionDraft, notes: event.target.value })} placeholder="记录核对的范围与证据"/></label>
+            <label className="resolution-check"><input type="checkbox" disabled={busy} checked={resolutionDraft.confirmed}
+              onChange={event => setResolutionDraft({ ...resolutionDraft, confirmed: event.target.checked })}/>
+              <span>{resolutionDraft.candidate ? '我已核对账号、内容和时间，确认这是本次提交对应的作品' : '我已核对，确认本次没有提交或发布该文章'}</span>
+            </label>
+            <div className="form-actions">
+              <button type="button" className="button secondary" disabled={busy} onClick={() => setResolutionDraft(null)}>取消</button>
+              <button className="button primary" disabled={busy || !resolutionDraft.confirmed || resolutionDraft.notes.trim().length < 10}>保存核对结果</button>
+            </div>
+          </form>}
+        </section>}
         {publication && preparation?.articleId === publication.id && <div className="publication-images"><strong>按顺序插入正文图</strong>{['现场图 1', '联系方式图', '现场图 2', '现场图 3'].map((label, index) => <button type="button" className="button secondary" key={label} disabled={busy || publication.warnings.length > 0} onClick={() => prepareBodyImage(index)}>{label}</button>)}</div>}
         {publication && preparation?.articleId === publication.id && <div className="publication-images"><button type="button" className="button primary" disabled={busy || publication.warnings.length > 0} onClick={submitPublication}>提交一次</button></div>}
         {publication && !preparation && <div className="publication-images"><button type="button" className="button primary" disabled={busy || publication.warnings.length > 0} onClick={startAndFill}>开始并填写标题正文</button></div>}

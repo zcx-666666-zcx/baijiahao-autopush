@@ -278,7 +278,11 @@ async function inspectPublicationHistory(articleId, attemptId) {
   if (!result || typeof result.userId !== 'string' || !Array.isArray(result.results)) throw new Error('无法读取作品管理页');
   const actual = createHash('sha256').update('baijiahao-account-v1\0').update(result.userId).digest('hex');
   if (actual !== expected.accountId) throw new Error('当前百家号账号与发布记录不一致');
-  return { loaded: result.loaded === true, candidates: result.results, truncated: result.truncated === true };
+  const platformStatuses = new Map([['待发布', 'submitted'], ['审核中', 'review'], ['已发布', 'published']]);
+  const candidates = result.results.map(item => ({
+    ...item, platformStatus: platformStatuses.get(item.status) ?? null
+  }));
+  return { loaded: result.loaded === true, candidates, truncated: result.truncated === true };
 }
 let resolvingHistory = false;
 async function resolveNotPublished(articleId, attemptId, notes) {
@@ -300,6 +304,31 @@ async function resolveNotPublished(articleId, attemptId, notes) {
     if (!checked.loaded) throw new Error('作品管理页面已变化，请重新核对');
     const result = await db('resolvePublicationNotPublished', { articleId, attemptId, accountId: expected.accountId, notes });
     return result;
+  } finally { resolvingHistory = false; }
+}
+async function resolveSubmitted(articleId, attemptId, workId, platformStatus, notes) {
+  if (resolvingHistory || agentWriteBusy || preparation || preparationBusy || preparingText || selectingImage || openingImage) throw new Error('正在处理文章，请稍候');
+  if (typeof workId !== 'string' || !/^\d{1,40}$/.test(workId) || !['submitted', 'review', 'published'].includes(platformStatus)) throw new Error('作品信息无效');
+  if (typeof notes !== 'string' || notes.trim().length < 10 || notes.length > 500) throw new Error('请填写 10 至 500 字的核对说明');
+  resolvingHistory = true;
+  try {
+    const check = async () => {
+      const result = await inspectPublicationHistory(articleId, attemptId);
+      const matches = result.candidates.filter(item => item.id === workId);
+      if (!result.loaded || result.truncated || matches.length !== 1 || matches[0].platformStatus !== platformStatus) {
+        throw new Error('当前页无法唯一确认该作品和状态，请重新核对');
+      }
+    };
+    await check();
+    const expected = await db('publicationReconciliation', { articleId, attemptId });
+    const answer = await dialog.showMessageBox(mainWindow, {
+      type: 'warning', title: '记录提交核对结果', message: '确认这是本次操作对应的作品？',
+      detail: `作品 ID ${workId}。请确认账号、内容和提交时间。确认后保留防重复发布记录。`,
+      buttons: ['继续核对', '确认记录'], defaultId: 0, cancelId: 0, noLink: true
+    });
+    if (answer.response !== 1) return { cancelled: true };
+    await check();
+    return await db('confirmPublication', { articleId, attemptId, accountId: expected.accountId, workId, platformStatus, notes });
   } finally { resolvingHistory = false; }
 }
 let preparingText = false;
@@ -727,6 +756,10 @@ app.whenReady().then(async () => {
   ipcMain.handle('studio:publication-resolve-not-published', (event, articleId, attemptId, notes) => {
     if (!trusted(event) || typeof articleId !== 'string' || typeof attemptId !== 'string' || articleId.length > 128 || attemptId.length > 128) throw new Error('操作不可用');
     return resolveNotPublished(articleId, attemptId, notes);
+  });
+  ipcMain.handle('studio:publication-resolve-submitted', (event, articleId, attemptId, workId, platformStatus, notes) => {
+    if (!trusted(event) || typeof articleId !== 'string' || typeof attemptId !== 'string' || articleId.length > 128 || attemptId.length > 128) throw new Error('操作不可用');
+    return resolveSubmitted(articleId, attemptId, workId, platformStatus, notes);
   });
   ipcMain.handle('studio:publication-prepare', (event, action, articleId) => {
     if (!trusted(event) || !['start', 'cancel', 'state', 'inspect', 'disable-media', 'submit'].includes(action)) throw new Error('操作不可用');
