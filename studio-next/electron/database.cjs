@@ -208,13 +208,27 @@ const operations = {
     const paragraphs = item.body.split(/\n\s*\n/).map(part => part.trim()).filter(Boolean);
     if (paragraphs.length !== 4) warnings.push('正文需要四段');
     if (item.imageIds.length !== 4) warnings.push('需要按顺序选择四张图片');
+    const checkedImages = [];
     for (const imageId of item.imageIds) {
       const image = db.prepare('SELECT * FROM images WHERE id=?').get(imageId);
       try {
         if (!image) throw new Error();
         const bytes = fs.readFileSync(path.join(imageDirectory, image.digest + image.extension));
         if (bytes.length !== image.size || createHash('sha256').update(bytes).digest('hex') !== image.digest) throw new Error();
+        checkedImages.push(image);
       } catch { warnings.push('文章图片缺失或损坏'); break; }
+    }
+    if (item.imageIds.length === 4 && checkedImages.length === 4) {
+      if (new Set(checkedImages.map(image => image.digest)).size !== 4) warnings.push('四张文章图片内容必须不同');
+      if (!item.exhibition_id) warnings.push('请先为文章关联展会并设置图片用途');
+      else {
+        const findRoles = db.prepare('SELECT DISTINCT e.role FROM exhibition_images e JOIN images i ON i.id=e.image_id WHERE e.exhibition_id=? AND i.digest=?');
+        const expectedRoles = ['scene', 'contact', 'scene', 'scene'];
+        for (let index = 0; index < checkedImages.length; index++) {
+          const roles = findRoles.all(item.exhibition_id, checkedImages[index].digest).map(row => row.role);
+          if (roles.length !== 1 || roles[0] !== expectedRoles[index]) warnings.push(`第 ${index + 1} 张图片用途无法确认或顺序不符，请检查展会素材`);
+        }
+      }
     }
     const attempts = db.prepare('SELECT id,state,created_at,updated_at,substr(account_id,-8) AS account_suffix FROM publication_attempts WHERE article_id=? ORDER BY created_at DESC LIMIT 20').all(id).map(clean);
     const blocked = db.prepare("SELECT DISTINCT state FROM publication_attempts WHERE article_id=? AND state IN ('preparing','submitting','unknown','confirmed')").all(id);
