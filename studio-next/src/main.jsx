@@ -249,13 +249,13 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
   const selectPublicationImage = (index, kind) => void perform(async () => {
     setPageInspection(null);
     await api.selectPublicationImage(publication.id, index, kind);
-    setMessage('图片已交给百家号，请在上传窗口确认上传和插入结果');
+    setMessage('图片已上传并尝试自动确认，请核对右侧页面结果');
   });
   const prepareBodyImage = index => void perform(async () => {
     setPageInspection(null);
     await api.openBodyImage(publication.id, index);
     await api.selectPublicationImage(publication.id, index, 'body');
-    setMessage('图片已交给百家号，请在上传窗口确认上传和插入结果');
+    setMessage('图片已上传并尝试自动确认，请核对右侧页面结果');
   });
   const insertRemainingBodyImages = () => void perform(async () => {
     setPageInspection(null);
@@ -452,7 +452,7 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
         </section>}
         {publication && <div className="publication-images">
           <strong>一键准备到提交前</strong>
-          <p className="model-note">自动执行：开始准备 → 填写正文 → 连续插图 → 连续封面 → 关闭自动视频/播客 → 页面核对。图片插入与封面裁剪仍需你在右侧确认；不会自动点击发布。</p>
+          <p className="model-note">自动执行：开始准备 → 填写正文 → 连续插图并确认上传 → 连续封面并确认裁剪 → 关闭自动视频/播客 → 页面核对。仍不会自动点击发布。</p>
           {runningPipeline
             ? <button type="button" className="button secondary" onClick={stopPipeline}>停止一键准备</button>
             : <button type="button" className="button primary" disabled={busy || insertingBodyImages || insertingCoverImages || publication.warnings.length > 0} onClick={runUntilSubmit}>执行到提交前</button>}

@@ -687,6 +687,80 @@ async function disableAutomaticMedia(articleId) {
     return { autoVideo: false, autoPodcast: false };
   } finally { preparationBusy = false; }
 }
+async function clickDialogButton(web, matcher, label) {
+  const source = `(() => {
+    const matcher = ${JSON.stringify(matcher)};
+    const visible = element => !!element && element.getClientRects().length > 0;
+    const norm = value => String(value || '').replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ').trim().replace(/（/g, '(').replace(/）/g, ')');
+    const dialogs = [...document.querySelectorAll('[role="dialog"], .cheetah-modal-wrap')].filter(visible);
+    for (const dialog of dialogs) {
+      for (const button of dialog.querySelectorAll('button')) {
+        if (!visible(button) || button.disabled) continue;
+        const text = norm(button.innerText);
+        let matched = false;
+        if (matcher.mode === 'exact') matched = matcher.values.includes(text);
+        else if (matcher.mode === 'prefix') matched = matcher.values.some(value => text === value || text.startsWith(value + '(') || text.startsWith(value + ' ('));
+        if (!matched) continue;
+        const rect = button.getBoundingClientRect();
+        if (rect.width < 1 || rect.height < 1) continue;
+        return { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2), text };
+      }
+    }
+    return null;
+  })()`;
+  const target = await web.executeJavaScript(source, true);
+  if (!target) return false;
+  await showAutomationPointer(web, target.x, target.y, label || target.text);
+  web.sendInputEvent({ type: 'mouseDown', x: target.x, y: target.y, button: 'left', clickCount: 1 });
+  web.sendInputEvent({ type: 'mouseUp', x: target.x, y: target.y, button: 'left', clickCount: 1 });
+  return true;
+}
+async function waitForUploadSuccess(web, timeoutMs = 45000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (web.isDestroyed()) throw new Error('页面已关闭');
+    const done = await web.executeJavaScript(`(() => {
+      const visible = element => !!element && element.getClientRects().length > 0;
+      const dialog = [...document.querySelectorAll('[role="dialog"], .cheetah-modal-wrap')].find(visible);
+      return Boolean(dialog && /[1-9]\\d*张上传成功/.test(dialog.innerText || ''));
+    })()`, true);
+    if (done) return true;
+    await wait(400);
+  }
+  return false;
+}
+async function dialogStillOpen(web) {
+  return web.executeJavaScript(`(() => {
+    const visible = element => !!element && element.getClientRects().length > 0;
+    return [...document.querySelectorAll('[role="dialog"], .cheetah-modal-wrap')].some(visible);
+  })()`, true);
+}
+async function confirmBaijiahaoUpload(web, kind) {
+  showAutomationStatus(currentTab, 'running', kind === 'cover' ? '等待封面图片上传完成' : '等待正文图片上传完成');
+  if (!(await waitForUploadSuccess(web))) throw new Error('未等到上传成功提示，请检查右侧弹窗');
+  showAutomationStatus(currentTab, 'running', '点击确认完成上传');
+  if (!(await clickDialogButton(web, { mode: 'exact', values: ['确认'] }, '确认上传'))) {
+    throw new Error('未找到上传确认按钮');
+  }
+  const deadline = Date.now() + 20000;
+  while (Date.now() < deadline) {
+    if (web.isDestroyed()) throw new Error('页面已关闭');
+    const open = await dialogStillOpen(web);
+    if (!open) return { confirmed: true, cover: false };
+    if (kind === 'cover') {
+      const clicked = await clickDialogButton(web, { mode: 'prefix', values: ['确定'] }, '确认封面');
+      if (clicked) {
+        await wait(500);
+        continue;
+      }
+    }
+    await wait(400);
+  }
+  if (kind === 'cover' && await dialogStillOpen(web)) {
+    throw new Error('封面确认未完成，请检查右侧裁剪窗口');
+  }
+  return { confirmed: true, cover: kind === 'cover' };
+}
 async function selectPublicationImage(articleId, index, kind) {
   if (selectingImage || preparingText || preparationBusy || openingImage) throw new Error('正在处理文章，请稍候');
   if (!['body', 'cover'].includes(kind) || (kind === 'cover' && index === 1)) throw new Error('封面只能使用现场图');
@@ -729,7 +803,13 @@ async function selectPublicationImage(articleId, index, kind) {
     await verifyPreparation(articleId);
     await web.debugger.sendCommand('DOM.setFileInputFiles', { nodeId: result.nodeIds[0], files: [image.path] });
     await verifyPreparation(articleId).catch(() => { throw new Error('图片选择期间页面已变化，请检查上传窗口'); });
-    return { ok: true };
+    if (attached && !web.isDestroyed() && web.debugger.isAttached()) {
+      web.debugger.detach();
+      attached = false;
+    }
+    await confirmBaijiahaoUpload(web, kind);
+    await verifyPreparation(articleId).catch(() => { throw new Error('确认上传后页面已变化，请检查右侧结果'); });
+    return { ok: true, confirmed: true };
   } finally {
     if (attached && !web.isDestroyed() && web.debugger.isAttached()) web.debugger.detach();
     selectingImage = false;
@@ -894,7 +974,7 @@ async function insertBodyImages(articleId) {
         await openBodyImageDialog(articleId, index);
         if (sequence.stopped) return false;
         await selectPublicationImage(articleId, index, 'body');
-        const message = `请在右侧确认插入正文图 ${index + 1}`;
+        const message = `正在自动确认并等待正文图 ${index + 1} 插入`;
         automationEvent(step, 'running', message, current.tab.id);
         showAutomationStatus(current.tab.id, 'running', message);
         const deadline = Date.now() + 90_000;
@@ -951,7 +1031,7 @@ async function insertCoverImages(articleId) {
         await openCoverDialog(articleId, slot.position);
         if (sequence.stopped) return false;
         await selectPublicationImage(articleId, slot.imageIndex, 'cover');
-        const message = `请在右侧裁剪并确认封面 ${index + 1}`;
+        const message = `正在自动确认封面 ${index + 1} 的裁剪`;
         automationEvent(slot.step, 'running', message, current.tab.id);
         showAutomationStatus(current.tab.id, 'running', message);
         const deadline = Date.now() + 120_000;
