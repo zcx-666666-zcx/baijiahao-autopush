@@ -6,12 +6,13 @@ const path = require('node:path');
 
 async function main() {
   const [metadata, action, tabId, snapshotId, ref, value] = process.argv.slice(2);
-  if (!metadata || !path.isAbsolute(metadata) || !['list', 'snapshot', 'navigate', 'click', 'fill'].includes(action)) throw new Error('用法：node agent-cli.cjs <接入文件绝对路径> <list|snapshot|navigate|click|fill> [参数]');
+  if (!metadata || !path.isAbsolute(metadata) || !['list', 'snapshot', 'navigate', 'click', 'fill', 'scroll'].includes(action)) throw new Error('用法：node agent-cli.cjs <接入文件绝对路径> <list|snapshot|navigate|click|fill|scroll> [参数]');
   const info = JSON.parse(await fs.readFile(metadata, 'utf8'));
   if (info.version !== 1 || typeof info.endpoint !== 'string' || !/^[a-f0-9]{64}$/.test(info.token || '')) throw new Error('接入文件无效');
   const request = { token: info.token, action };
   if (action !== 'list') request.tabId = tabId;
   if (action === 'navigate') request.url = snapshotId;
+  if (action === 'scroll') { request.direction = snapshotId; request.pixels = Number(ref); }
   if (action === 'click' || action === 'fill') { request.snapshotId = snapshotId; request.ref = Number(ref); }
   if (action === 'fill') request.value = value;
   const reply = await new Promise((resolve, reject) => {

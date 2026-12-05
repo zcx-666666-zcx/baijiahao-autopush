@@ -793,10 +793,11 @@ app.whenReady().then(async () => {
           agentWriteBusy = true;
           return () => { agentWriteBusy = false; };
         },
-        onActivity: ({ tabId, action, phase }) => {
-          const labels = { navigate: '打开网页', snapshot: '读取页面', click: '点击页面', fill: '填写内容' };
+        onActivity: ({ tabId, action, phase, performed }) => {
+          const labels = { navigate: '打开网页', snapshot: '读取页面', click: '点击页面', fill: '填写内容', scroll: '滚动页面' };
           const states = { started: 'running', completed: 'success', failed: 'error' };
-          automationEvent('browser-control', states[phase], labels[action], tabId);
+          const message = action === 'scroll' && phase === 'completed' && performed === false ? '已到边界或页面未滚动' : labels[action];
+          automationEvent('browser-control', action === 'scroll' && phase === 'completed' && performed === false ? 'idle' : states[phase], message, tabId);
         }
       });
       if (!mainWindow || mainWindow.isDestroyed()) { await agentControl.close(); agentControl = null; throw new Error('应用已关闭'); }

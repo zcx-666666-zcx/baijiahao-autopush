@@ -49,12 +49,12 @@ async function startAgentControl({ directory, getTabs, getActive, navigate, isBu
       if (!supplied || !timingSafeEqual(supplied, Buffer.from(secret, 'hex'))) { socket.end('{"ok":false,"error":"认证失败"}\n'); return; }
       if (active) { socket.end('{"ok":false,"error":"另一个操作正在进行"}\n'); return; }
       active = true;
-      const activity = phase => {
-        if (!['navigate', 'snapshot', 'click', 'fill'].includes(request.action) || typeof request.tabId !== 'string' || request.tabId.length > 128) return;
-        try { onActivity({ tabId: request.tabId, action: request.action, phase }); } catch {}
+      const activity = (phase, value) => {
+        if (!['navigate', 'snapshot', 'click', 'fill', 'scroll'].includes(request.action) || typeof request.tabId !== 'string' || request.tabId.length > 128) return;
+        try { onActivity({ tabId: request.tabId, action: request.action, phase, ...(request.action === 'scroll' && typeof value?.performed === 'boolean' ? { performed: value.performed } : {}) }); } catch {}
       };
       activity('started');
-      void handle(request).then(value => { activity('completed'); socket.end(`${JSON.stringify({ ok: true, value })}\n`); })
+      void handle(request).then(value => { activity('completed', value); socket.end(`${JSON.stringify({ ok: true, value })}\n`); })
         .catch(error => { activity('failed'); socket.end(`${JSON.stringify({ ok: false, error: error.message || '操作失败' })}\n`); })
         .finally(() => { active = false; });
     });
@@ -93,6 +93,52 @@ async function startAgentControl({ directory, getTabs, getActive, navigate, isBu
         await navigate(tab.id, request.url);
       } finally { release(); }
       return { accepted: true };
+    }
+    if (request.action === 'scroll') {
+      if (!['up', 'down'].includes(request.direction) || !Number.isInteger(request.pixels) || request.pixels < 1 || request.pixels > 1200) throw new Error('滚动方向或距离无效');
+      if (isBusy() || isBaijiahao(web.getURL())) throw new Error('当前页面不能通过通用控制通道修改');
+      const currentUrl = web.getURL();
+      check(tab, version);
+      if (typeof acquireWrite !== 'function') throw new Error('页面写入保护不可用');
+      const release = acquireWrite();
+      if (typeof release !== 'function') throw new Error('页面写入保护不可用');
+      let dispatched = false;
+      try {
+        check(tab, version);
+        if (isBusy() || isBaijiahao(web.getURL()) || web.getURL() !== currentUrl) throw new Error('页面或发布状态已变化，请重新读取');
+        const params = codeValue({ url: currentUrl, delta: request.direction === 'up' ? -request.pixels : request.pixels });
+        const source = `(() => {
+          const request = ${params};
+          if (location.href !== request.url) return { error: '页面已切换，请重新读取' };
+          const target = document.scrollingElement;
+          if (!target) return { error: '无法识别页面滚动区域' };
+          const before = target.scrollTop;
+          target.scrollTo({ top: before + request.delta, behavior: 'instant' });
+          const after = target.scrollTop;
+          const performed = after !== before;
+          if (performed) {
+            try {
+              const host = document.createElement('div');
+              host.style.cssText = 'all:initial!important;position:fixed!important;right:16px!important;bottom:16px!important;z-index:2147483647!important;pointer-events:none!important';
+              const shadow = host.attachShadow({mode:'closed'});
+              const label = document.createElement('span');
+              label.style.cssText = 'display:block;padding:6px 9px;border-radius:4px;background:#175d51;color:white;font:12px/1.3 system-ui,sans-serif;box-shadow:0 2px 6px #0004';
+              label.textContent = request.delta < 0 ? '向上滚动' : '向下滚动';
+              shadow.append(label); document.documentElement.append(host); setTimeout(() => host.remove(), 1800);
+            } catch {}
+          }
+          return { performed, before, after };
+        })()`;
+        dispatched = true;
+        const result = await web.executeJavaScriptInIsolatedWorld(WORLD, [{ code: source }], true);
+        check(tab, version);
+        if (result?.error) throw new Error(result.error);
+        if (typeof result?.performed !== 'boolean' || !Number.isFinite(result.before) || !Number.isFinite(result.after)) throw new Error('页面未返回滚动结果');
+        return result;
+      } catch (error) {
+        if (dispatched) throw new Error('滚动结果不确定，请先核对页面');
+        throw error;
+      } finally { release(); }
     }
     if (!['snapshot', 'click', 'fill'].includes(request.action)) throw new Error('操作不可用');
     if (request.action !== 'snapshot' && (isBusy() || isBaijiahao(web.getURL()))) throw new Error('当前页面不能通过通用控制通道修改');
