@@ -148,7 +148,16 @@ const operations = {
     });
     return exhibition(db.prepare('SELECT * FROM exhibitions WHERE id=?').get(id));
   },
-  listArticles() { return db.prepare('SELECT id,exhibition_id,title,state,created_at,updated_at FROM articles ORDER BY updated_at DESC').all().map(clean); },
+  listArticles() {
+    return db.prepare(`SELECT a.id,a.exhibition_id,a.title,a.state,a.created_at,a.updated_at,
+      CASE
+        WHEN EXISTS(SELECT 1 FROM publication_attempts p WHERE p.article_id=a.id AND p.state IN ('unknown','submitting')) THEN 'unknown'
+        WHEN EXISTS(SELECT 1 FROM publication_attempts p WHERE p.article_id=a.id AND p.state='preparing') THEN 'preparing'
+        WHEN EXISTS(SELECT 1 FROM publication_attempts p WHERE p.article_id=a.id AND p.state='confirmed') THEN 'confirmed'
+        ELSE NULL
+      END AS publication_state
+      FROM articles a ORDER BY a.updated_at DESC`).all().map(clean);
+  },
   getArticle(id) {
     if (typeof id !== 'string' || id.length > 128) throw new Error('文章不存在');
     const row = db.prepare('SELECT * FROM articles WHERE id=?').get(id);
