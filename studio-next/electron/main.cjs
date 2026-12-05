@@ -27,6 +27,7 @@ let pageBounds = { x: 0, y: 0, width: 0, height: 0 };
 let browserPanelOpen = false;
 let agentControl = null;
 let agentControlBusy = false;
+let agentWriteBusy = false;
 let workStatus = { unsaved: false, busy: false };
 let closePromptOpen = false;
 let allowWindowClose = false;
@@ -98,6 +99,63 @@ function snapshot() {
   }) };
 }
 function notify() { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('browser:changed', snapshot()); }
+function automationEvent(step, phase, message, tabId = currentTab) {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('studio:automation-event', { step, phase, message, tabId });
+}
+function showAutomationStatus(tabId, phase, label) {
+  const tab = tabs.get(tabId), web = tab?.view.webContents;
+  if (!web || web.isDestroyed() || tabId !== currentTab || !validWebUrl(web.getURL())) return;
+  const input = JSON.stringify({ phase, label }).replace(/</g, '\\u003c');
+  const source = `(() => {
+    const data = ${input};
+    let marker = globalThis.__zhanhuiStatus;
+    if (!marker?.host?.isConnected) {
+      const host = document.createElement('div');
+      host.style.cssText = 'all:initial!important;position:fixed!important;right:16px!important;top:16px!important;z-index:2147483646!important;pointer-events:none!important';
+      const shadow = host.attachShadow({mode:'closed'});
+      const style = document.createElement('style');
+      style.textContent = '.status{max-width:280px;padding:9px 12px;border-radius:5px;background:#173f3a;color:white;font:13px/1.4 system-ui,sans-serif;box-shadow:0 3px 12px #0004}.error{background:#8a4d32}';
+      const status = document.createElement('div'); status.className='status'; shadow.append(style,status); document.documentElement.append(host);
+      marker = globalThis.__zhanhuiStatus = {host,status,timer:null};
+    }
+    clearTimeout(marker.timer);
+    marker.status.className = data.phase === 'error' ? 'status error' : 'status';
+    marker.status.textContent = data.label;
+    marker.timer = setTimeout(() => { marker.host.remove(); if (globalThis.__zhanhuiStatus === marker) delete globalThis.__zhanhuiStatus; }, 3000);
+  })()`;
+  void web.executeJavaScriptInIsolatedWorld(142002, [{ code: source }]).catch(() => {});
+}
+async function showAutomationPointer(web, x, y, label) {
+  const data = JSON.stringify({ x, y, label }).replace(/</g, '\\u003c');
+  const source = `(() => {
+    const data = ${data};
+    const host = document.createElement('div');
+    host.style.cssText = 'all:initial!important;position:fixed!important;left:' + data.x + 'px!important;top:' + data.y + 'px!important;z-index:2147483647!important;pointer-events:none!important';
+    const shadow = host.attachShadow({mode:'closed'});
+    const style = document.createElement('style');
+    style.textContent = '.pointer{width:16px;height:21px;background:#0b8f78;clip-path:polygon(0 0,0 100%,34% 73%,56% 100%,70% 92%,48% 66%,85% 66%);filter:drop-shadow(0 2px 2px #0007)}.label{position:absolute;top:17px;left:10px;padding:4px 7px;border-radius:4px;white-space:nowrap;background:#175d51;color:white;font:12px/1.3 system-ui,sans-serif}';
+    const cursor = document.createElement('div'); cursor.className='pointer';
+    const text = document.createElement('span'); text.className='label'; text.textContent=data.label;
+    shadow.append(style,cursor,text); document.documentElement.append(host); setTimeout(() => host.remove(), 1800);
+  })()`;
+  try { await web.executeJavaScriptInIsolatedWorld(142002, [{ code: source }]); } catch {}
+}
+async function reportAutomation(step, label, operation, success = '已完成') {
+  const tabId = currentTab;
+  automationEvent(step, 'running', label, tabId);
+  showAutomationStatus(tabId, 'running', label);
+  try {
+    const result = await operation();
+    const message = typeof success === 'function' ? success(result) : success;
+    automationEvent(step, 'success', message, tabId);
+    showAutomationStatus(tabId, 'success', message);
+    return result;
+  } catch (error) {
+    automationEvent(step, 'error', error.message || '操作未完成', tabId);
+    showAutomationStatus(tabId, 'error', error.message || '操作未完成');
+    throw error;
+  }
+}
 function layout() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const [width, height] = mainWindow.getContentSize();
@@ -181,7 +239,7 @@ async function currentBaijiahaoIdentity() {
   return { suffix: digest.slice(-8) };
 }
 async function inspectPublicationHistory(articleId, attemptId) {
-  if (preparation || preparationBusy || preparingText || selectingImage || openingImage) throw new Error('请先结束当前发布准备');
+  if (agentWriteBusy || preparation || preparationBusy || preparingText || selectingImage || openingImage) throw new Error('请先结束当前发布准备或浏览器操作');
   const tab = tabs.get(currentTab), web = tab?.view.webContents;
   const isHistory = url => {
     try { const parsed = new URL(url); return parsed.origin === 'https://baijiahao.baidu.com' && parsed.pathname === '/builder/rc/content'; }
@@ -259,7 +317,7 @@ async function verifyPreparation(articleId) {
   return current;
 }
 async function startPreparation(articleId) {
-  if (preparation || preparationBusy || resolvingHistory) throw new Error('已有发布准备或核对操作正在进行');
+  if (agentWriteBusy || preparation || preparationBusy || resolvingHistory) throw new Error('已有发布准备或浏览器操作正在进行');
   preparationBusy = true;
   let attempt;
   try {
@@ -331,6 +389,7 @@ async function openBodyImageDialog(articleId, index) {
     const target = await current.web.executeJavaScript(source, true);
     if (target?.error) throw new Error(target.error);
     if (!Number.isInteger(target?.x) || !Number.isInteger(target?.y)) throw new Error('无法定位图片工具');
+    await showAutomationPointer(current.web, target.x, target.y, '打开图片上传');
     await verifyPreparation(articleId);
     current.web.sendInputEvent({ type: 'mouseDown', x: target.x, y: target.y, button: 'left', clickCount: 1 });
     current.web.sendInputEvent({ type: 'mouseUp', x: target.x, y: target.y, button: 'left', clickCount: 1 });
@@ -346,12 +405,12 @@ async function openBodyImageDialog(articleId, index) {
     return true;
   } finally { openingImage = false; }
 }
-async function inspectPreparedPage(articleId, alreadyLocked = false) {
+async function inspectPreparedPage(articleId, alreadyLocked = false, articleSnapshot = null) {
   if (!alreadyLocked && (preparationBusy || preparingText || selectingImage || openingImage)) throw new Error('正在处理文章，请稍候');
   if (!alreadyLocked) preparationBusy = true;
   try {
     const current = await verifyPreparation(articleId);
-    const { article } = await db('getPreparation', { id: current.id, accountId: current.accountId });
+    const article = articleSnapshot || (await db('getPreparation', { id: current.id, accountId: current.accountId })).article;
     await verifyPreparation(articleId);
     const expected = { title: article.title, paragraphs: article.body.split(/\n\s*\n/).map(value => value.trim()).filter(Boolean) };
     const source = `(() => {
@@ -368,6 +427,13 @@ async function inspectPreparedPage(articleId, alreadyLocked = false) {
       const blocks = [...body.children].filter(element => normalize(element.innerText || ''));
       const titleMatches = normalize(titles[0].innerText) === normalize(expected.title);
       const textMatches = blocks.length === expected.paragraphs.length && blocks.every((element, index) => ['P','DIV'].includes(element.tagName) && normalize(element.innerText) === normalize(expected.paragraphs[index]));
+      const images = [...body.querySelectorAll('img')];
+      const after = (first, second) => Boolean(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING);
+      const positions = [[0,1],[0,1],[1,2],[2,3]];
+      const imagePositionsMatch = blocks.length === 4 && images.length === 4 && images.every((image, index) => {
+        const [left, right] = positions[index];
+        return after(blocks[left], image) && after(image, blocks[right]) && (!index || after(images[index - 1], image));
+      });
       const cover = document.querySelector('input[name="cover"][value="three"]');
       const coverSection = cover?.closest('.cover-radio-group')?.parentElement;
       const lists = coverSection ? [...coverSection.children].filter(element => [...element.classList].some(name => /^FeEditorApp-.*-three$/.test(name))) : [];
@@ -379,7 +445,7 @@ async function inspectPreparedPage(articleId, alreadyLocked = false) {
         const boxes = labels[0].querySelectorAll('input[type="checkbox"]');
         return boxes.length === 1 && !boxes[0].disabled ? boxes[0].checked : null;
       };
-      return {titleMatches, textMatches, paragraphs: blocks.length, images: body.querySelectorAll('img').length,
+      return {titleMatches, textMatches, paragraphs: blocks.length, images: images.length, imagePositionsMatch,
         threeCovers: cover && visible(cover.closest('label')) ? cover.checked : null, emptyCovers,
         autoVideo: optionState('.ttv'), autoPodcast: optionState('.ai_tts'), aiDeclaration: optionState('.aigc_bjh_status')};
     })()`;
@@ -394,16 +460,17 @@ async function submitPreparedPublication(articleId) {
   if (preparationBusy || preparingText || selectingImage || openingImage || resolvingHistory) throw new Error('正在处理文章，请稍候');
   preparationBusy = true;
   let current, marked = false, clicked = false, problem = '';
-  const checkPage = async () => {
-    const page = await inspectPreparedPage(articleId, true);
+  const checkPage = async article => {
+    const page = await inspectPreparedPage(articleId, true, article);
     if (!page.titleMatches || !page.textMatches || page.paragraphs !== 4 || page.images !== 4) throw new Error('标题、正文或图片数量不符合要求，请先核对');
+    if (!page.imagePositionsMatch) throw new Error('正文图片位置不符合要求，请先核对');
     if (page.threeCovers !== true || page.emptyCovers !== 0) throw new Error('请先确认三图封面已填写');
     if (page.autoVideo !== false || page.autoPodcast !== false) throw new Error('请先关闭自动生成视频和播客');
   };
   try {
     current = await verifyPreparation(articleId);
-    await db('getPreparation', { id: current.id, accountId: current.accountId });
-    await checkPage();
+    let snapshot = await db('getPreparation', { id: current.id, accountId: current.accountId });
+    await checkPage(snapshot.article);
     const answer = await dialog.showMessageBox(mainWindow, {
       type: 'warning', title: '提交百家号文章',
       message: '确认提交当前文章？',
@@ -412,8 +479,8 @@ async function submitPreparedPublication(articleId) {
     });
     if (answer.response !== 1) return { cancelled: true };
     await verifyPreparation(articleId);
-    await db('getPreparation', { id: current.id, accountId: current.accountId });
-    await checkPage();
+    snapshot = await db('getPreparation', { id: current.id, accountId: current.accountId });
+    await checkPage(snapshot.article);
     const buttonTarget = `(() => {
       if (location.origin !== 'https://baijiahao.baidu.com' || location.pathname !== '/builder/rc/edit' || new URLSearchParams(location.search).get('type') !== 'news') return null;
       const visible = node => !!node && node.getClientRects().length > 0;
@@ -432,8 +499,13 @@ async function submitPreparedPublication(articleId) {
     await db('markSubmitting', { id: current.id, accountId: current.accountId, fingerprint: current.fingerprint });
     marked = true;
     await verifyPreparation(articleId);
+    await checkPage(snapshot.article);
     const target = await current.web.executeJavaScript(buttonTarget);
     if (tabs.get(currentTab) !== current.tab || current.tab.documentVersion !== current.documentVersion || !Number.isInteger(target?.x) || !Number.isInteger(target?.y)) throw new Error('提交前页面已变化，请先核实');
+    await showAutomationPointer(current.web, target.x, target.y, '提交一次');
+    await verifyPreparation(articleId);
+    const finalTarget = await current.web.executeJavaScript(buttonTarget);
+    if (tabs.get(currentTab) !== current.tab || current.tab.documentVersion !== current.documentVersion || finalTarget?.x !== target.x || finalTarget?.y !== target.y) throw new Error('提交前按钮已变化，请先核实');
     current.web.sendInputEvent({ type: 'mouseDown', x: target.x, y: target.y, button: 'left', clickCount: 1 });
     current.web.sendInputEvent({ type: 'mouseUp', x: target.x, y: target.y, button: 'left', clickCount: 1 });
     clicked = true;
@@ -636,7 +708,7 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle('studio:prepare-text', (event, articleId) => {
     if (!trusted(event) || typeof articleId !== 'string' || articleId.length > 128) throw new Error('操作不可用');
-    return preparePublicationText(articleId);
+    return reportAutomation('text', '填写标题和正文', () => preparePublicationText(articleId), '标题和正文已填写，请核对页面');
   });
   ipcMain.handle('studio:publication-account', event => {
     if (!trusted(event)) throw new Error('操作不可用');
@@ -655,29 +727,29 @@ app.whenReady().then(async () => {
     if (action === 'state') return preparation ? { articleId: preparation.articleId, suffix: preparation.accountId.slice(-8) } : null;
     if (action === 'inspect') {
       if (typeof articleId !== 'string' || articleId.length > 128) throw new Error('操作不可用');
-      return inspectPreparedPage(articleId);
+      return reportAutomation('inspect', '核对页面内容', () => inspectPreparedPage(articleId), '页面状态已读取，请检查核对结果');
     }
     if (action === 'disable-media') {
       if (typeof articleId !== 'string' || articleId.length > 128) throw new Error('操作不可用');
-      return disableAutomaticMedia(articleId);
+      return reportAutomation('options', '设置视频和播客选项', () => disableAutomaticMedia(articleId), '视频和播客选项已关闭');
     }
     if (action === 'submit') {
       if (typeof articleId !== 'string' || articleId.length > 128) throw new Error('操作不可用');
-      return submitPreparedPublication(articleId);
+      return reportAutomation('submit', '提交前核对', () => submitPreparedPublication(articleId), result => result.cancelled ? '已取消提交' : '结果待核实，请勿重复提交');
     }
     if (action === 'start') {
       if (typeof articleId !== 'string' || articleId.length > 128) throw new Error('操作不可用');
-      return startPreparation(articleId);
+      return reportAutomation('start', '核对账号及本地文章', () => startPreparation(articleId), '已开始发布准备');
     }
-    return cancelPreparation();
+    return reportAutomation('cancel', '结束发布准备', () => cancelPreparation(), result => result?.state === 'unknown' ? '结果待核实，请勿重复提交' : '已结束准备');
   });
   ipcMain.handle('studio:select-publication-image', (event, articleId, index, kind) => {
     if (!trusted(event) || typeof articleId !== 'string' || articleId.length > 128 || !Number.isInteger(index) || index < 0 || index > 3 || !['body', 'cover'].includes(kind)) throw new Error('操作不可用');
-    return selectPublicationImage(articleId, index, kind);
+    return reportAutomation(kind === 'body' ? `body-image-${index + 1}` : `cover-image-${index + 1}`, kind === 'body' ? `选择正文图片 ${index + 1}` : '选择封面图片', () => selectPublicationImage(articleId, index, kind), '图片已交给上传控件，等待页面确认');
   });
   ipcMain.handle('studio:open-body-image', (event, articleId, index) => {
     if (!trusted(event) || typeof articleId !== 'string' || articleId.length > 128 || !Number.isInteger(index) || index < 0 || index > 3) throw new Error('操作不可用');
-    return openBodyImageDialog(articleId, index);
+    return reportAutomation(`body-image-${index + 1}`, `打开正文图片 ${index + 1} 上传窗口`, () => openBodyImageDialog(articleId, index), '上传窗口已打开');
   });
   const generation = createGeneration({ directory: path.join(app.getPath('userData'), 'workspace'), safeStorage });
   ipcMain.handle('studio:model', (event, action, payload) => {
@@ -689,7 +761,7 @@ app.whenReady().then(async () => {
     publish: value => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('studio:update-state', value); },
     assertCanInstall: () => {
       if (workStatus.unsaved) throw new Error('请先保存或关闭正在编辑的内容，再安装更新');
-      if (workStatus.busy || preparation || preparationBusy || preparingText || selectingImage || openingImage || resolvingHistory || pending.size) throw new Error('操作正在进行，请完成后再安装更新');
+      if (workStatus.busy || agentWriteBusy || preparation || preparationBusy || preparingText || selectingImage || openingImage || resolvingHistory || pending.size) throw new Error('操作正在进行，请完成后再安装更新');
     }
   });
   ipcMain.handle('studio:update', (event, action) => {
@@ -704,7 +776,22 @@ app.whenReady().then(async () => {
     try {
       if (action === 'stop') { if (agentControl) { await agentControl.close(); agentControl = null; } return { active: false }; }
       if (agentControl) return { active: true, metadata: agentControl.metadata };
-      agentControl = await startAgentControl({ directory: path.join(app.getPath('userData'), 'workspace'), getTabs: () => [...tabs.values()], getActive: () => currentTab, navigate: async (id, url) => { const target = tabs.get(id); if (!target) throw new Error('标签页不存在'); await target.view.webContents.loadURL(toUrl(url)); }, isBusy: () => Boolean(preparation || preparationBusy || preparingText || selectingImage || openingImage) });
+      agentControl = await startAgentControl({
+        directory: path.join(app.getPath('userData'), 'workspace'),
+        getTabs: () => [...tabs.values()], getActive: () => currentTab,
+        navigate: async (id, url) => { const target = tabs.get(id); if (!target) throw new Error('标签页不存在'); await target.view.webContents.loadURL(toUrl(url)); },
+        isBusy: () => Boolean(preparation || preparationBusy || preparingText || selectingImage || openingImage || resolvingHistory),
+        acquireWrite: () => {
+          if (agentWriteBusy || preparation || preparationBusy || preparingText || selectingImage || openingImage || resolvingHistory) throw new Error('发布准备或浏览器操作正在进行');
+          agentWriteBusy = true;
+          return () => { agentWriteBusy = false; };
+        },
+        onActivity: ({ tabId, action, phase }) => {
+          const labels = { navigate: '打开网页', snapshot: '读取页面', click: '点击页面', fill: '填写内容' };
+          const states = { started: 'running', completed: 'success', failed: 'error' };
+          automationEvent('browser-control', states[phase], labels[action], tabId);
+        }
+      });
       if (!mainWindow || mainWindow.isDestroyed()) { await agentControl.close(); agentControl = null; throw new Error('应用已关闭'); }
       return { active: true, metadata: agentControl.metadata };
     } finally { agentControlBusy = false; }

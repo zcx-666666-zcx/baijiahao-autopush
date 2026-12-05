@@ -7,10 +7,10 @@ const api = window.studio;
 const pages = [
   { id: 'exhibitions', label: '展会管理', icon: BriefcaseBusiness },
   { id: 'articles', label: '我的文章', icon: FileText },
-  { id: 'publish', label: '发布准备', icon: Send },
   { id: 'images', label: '图片素材', icon: ImageIcon },
   { id: 'model', label: '模型设置', icon: Settings2 },
   { id: 'updates', label: '版本更新', icon: Download },
+  { id: 'publish', label: '一键发布', icon: Send },
 ];
 const fields = [
   ['city', '城市'], ['venue', '场馆'], ['address', '详细地址'], ['start', '开始日期'], ['end', '结束日期'],
@@ -20,6 +20,21 @@ const blankExhibition = () => ({ name: '', details: Object.fromEntries(fields.ma
 const blankArticle = () => ({ title: '', body: '', exhibitionId: '', imageIds: [] });
 const attemptLabels = { preparing: '准备中', submitting: '提交中', unknown: '结果待核实', confirmed: '已确认', cancelled: '已结束' };
 const attemptTime = value => { const date = new Date(value); return Number.isNaN(date.valueOf()) ? '时间不可用' : date.toLocaleString('zh-CN', { hour12: false }); };
+const automationLabels = { running: '进行中', success: '已完成', error: '未完成', idle: '已停止' };
+const automationSteps = {
+  start: '开始准备', text: '填写标题和正文', options: '设置发布选项', inspect: '检查页面', submit: '提交', cancel: '结束准备',
+  'body-image-1': '正文图片 1', 'body-image-2': '正文图片 2', 'body-image-3': '正文图片 3', 'body-image-4': '正文图片 4',
+  'cover-image-1': '封面图片 1', 'cover-image-3': '封面图片 2', 'cover-image-4': '封面图片 3'
+};
+const automationStepName = step => automationSteps[step] || step || '浏览器操作';
+const publicationStages = [
+  { label: '打开页面与账号', keys: ['start'] },
+  { label: '填写标题和正文', keys: ['text'] },
+  { label: '插入正文图片', keys: ['body-image-1', 'body-image-2', 'body-image-3', 'body-image-4'] },
+  { label: '选择三张封面', keys: ['cover-image-1', 'cover-image-3', 'cover-image-4'] },
+  { label: '设置及页面检查', keys: ['options', 'inspect'] },
+  { label: '提交与结果核实', keys: ['submit'] }
+];
 
 function IconButton({ title, children, ...props }) {
   return <button type="button" className="icon-button" title={title} aria-label={title} {...props}>{children}</button>;
@@ -60,7 +75,7 @@ function ImageGrid({ images, selectedIds = [], onSelect }) {
     {matches.length > pageSize && <div className="image-pagination"><IconButton title="上一页" disabled={current === 0} onClick={() => changePage(current - 1)}><ArrowLeft size={16}/></IconButton><span>{current + 1} / {lastPage + 1}</span><IconButton title="下一页" disabled={current === lastPage} onClick={() => changePage(current + 1)}><ArrowRight size={16}/></IconButton></div>}
   </div>;
 }
-function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSplit }) {
+function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSplit, automationEvents, clearAutomationEvents }) {
   const [page, setPage] = useState('exhibitions');
   const [exhibitions, setExhibitions] = useState([]);
   const [articles, setArticles] = useState([]);
@@ -132,6 +147,7 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
   };
   const inspectPublication = id => void perform(async () => {
     if (preparation && preparation.articleId !== id) throw new Error('请先结束当前文章的发布准备');
+    if (!preparation) clearAutomationEvents();
     setPageInspection(null);
     setHistoryInspection(null);
     setResolutionDraft(null);
@@ -200,6 +216,8 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
   const term = query.trim().toLocaleLowerCase();
   const shownExhibitions = exhibitions.filter(item => `${item.name} ${item.details.city || ''} ${item.details.venue || ''}`.toLocaleLowerCase().includes(term));
   const shownArticles = articles.filter(item => item.title.toLocaleLowerCase().includes(term));
+  const stageStart = automationEvents.findLastIndex(event => event.step === 'start' && event.phase === 'running');
+  const stageEvents = stageStart < 0 ? [] : automationEvents.slice(stageStart);
   return <section className="workspace">
     <header className="workspace-top"><div className="brand"><span className="brand-mark"><LayoutPanelTop size={17}/></span><strong>展会云</strong><span>工作台</span></div><div className="top-actions">{showSplit && <><IconButton title="展开工作区" onClick={onFull}><Maximize2 size={16}/></IconButton><IconButton title="收起工作区" onClick={onCollapse}><PanelLeftClose size={16}/></IconButton></>}</div></header>
     <div className="workspace-content">
@@ -275,10 +293,32 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
         {publication && preparation?.articleId === publication.id && <div className="publication-images"><strong>按顺序插入正文图</strong>{['现场图 1', '联系方式图', '现场图 2', '现场图 3'].map((label, index) => <button type="button" className="button secondary" key={label} disabled={busy || publication.warnings.length > 0} onClick={() => prepareBodyImage(index)}>{label}</button>)}</div>}
         {publication && preparation?.articleId === publication.id && <div className="publication-images"><button type="button" className="button primary" disabled={busy || publication.warnings.length > 0} onClick={submitPublication}>提交一次</button></div>}
         {publication && !preparation && <div className="publication-images"><button type="button" className="button primary" disabled={busy || publication.warnings.length > 0} onClick={startAndFill}>开始并填写标题正文</button></div>}
-        {publication && preparation?.articleId === publication.id && <div className="publication-images"><strong>页面核对</strong><button type="button" className="button secondary" disabled={busy} onClick={inspectPage}>检查当前页面</button><button type="button" className="button secondary" disabled={busy} onClick={disableMedia}>关闭自动视频和播客</button>{pageInspection && <div className="page-inspection" role="status"><p>标题：{pageInspection.titleMatches ? '与本地一致' : '不一致'}</p><p>正文：{pageInspection.textMatches ? '与本地一致' : '不一致'}（{pageInspection.paragraphs} 段）</p><p>正文图片：{pageInspection.images} 张</p><p>三图模式：{pageInspection.threeCovers === null ? '无法识别' : pageInspection.threeCovers ? '已选择' : '未选择'}</p><p>空封面占位：{pageInspection.emptyCovers === null ? '无法识别' : `${pageInspection.emptyCovers} 个`}</p><p>自动生成视频：{pageInspection.autoVideo === null ? '无法识别' : pageInspection.autoVideo ? '开启' : '关闭'}</p><p>自动生成播客：{pageInspection.autoPodcast === null ? '无法识别' : pageInspection.autoPodcast ? '开启' : '关闭'}</p><p>AI 内容声明：{pageInspection.aiDeclaration === null ? '无法识别' : pageInspection.aiDeclaration ? '已勾选' : '未勾选'}</p><p className="model-note">结果仅反映检查时的页面。图片内容、顺序和封面仍需核对。</p></div>}</div>}
+        {publication && preparation?.articleId === publication.id && <div className="publication-images">
+          <strong>页面核对</strong><button type="button" className="button secondary" disabled={busy} onClick={inspectPage}>检查当前页面</button><button type="button" className="button secondary" disabled={busy} onClick={disableMedia}>关闭自动视频和播客</button>
+          {pageInspection && <div className="page-inspection" role="status">
+            <p>标题：{pageInspection.titleMatches ? '与本地一致' : '不一致'}</p>
+            <p>正文：{pageInspection.textMatches ? '与本地一致' : '不一致'}（{pageInspection.paragraphs} 段）</p>
+            <p>正文图片：{pageInspection.images} 张</p>
+            <p>图片插入位置：{pageInspection.imagePositionsMatch ? '符合段落位置' : '不符合或尚未完成'}</p>
+            <p>三图模式：{pageInspection.threeCovers === null ? '无法识别' : pageInspection.threeCovers ? '已选择' : '未选择'}</p>
+            <p>空封面占位：{pageInspection.emptyCovers === null ? '无法识别' : `${pageInspection.emptyCovers} 个`}</p>
+            <p>自动生成视频：{pageInspection.autoVideo === null ? '无法识别' : pageInspection.autoVideo ? '开启' : '关闭'}</p>
+            <p>自动生成播客：{pageInspection.autoPodcast === null ? '无法识别' : pageInspection.autoPodcast ? '开启' : '关闭'}</p>
+            <p>AI 内容声明：{pageInspection.aiDeclaration === null ? '无法识别' : pageInspection.aiDeclaration ? '已勾选' : '未勾选'}</p>
+            <p className="model-note">结果仅反映检查时的页面。图片内容、顺序和封面仍需核对。</p>
+          </div>}
+        </div>}
         {!editor && !generation && !publication && ['exhibitions', 'articles', 'publish'].includes(page) && <label className="search"><Search size={15}/><input placeholder={page === 'exhibitions' ? '搜索展会、城市或场馆' : '搜索文章'} value={query} onChange={event => setQuery(event.target.value)}/></label>}
         {!editor && !generation && page === 'exhibitions' && <div className="record-list"><div className="list-heading row-heading"><span>全部展会 <span>{shownExhibitions.length}</span></span><button type="button" className="text-button" onClick={importCollection} disabled={busy}>导入原有资料</button></div>{shownExhibitions.length ? shownExhibitions.map(item => <button className="record" key={item.id} onClick={() => setEditor({ ...item, details: { ...item.details }, imageRefs: item.imageRefs.map(ref => ({ ...ref })) })}><span className="record-icon"><BriefcaseBusiness size={17}/></span><span className="record-text"><strong>{item.name}</strong><small>{[item.details.city, item.details.venue].filter(Boolean).join(' · ') || '展会资料'}</small></span><ChevronRight size={16}/></button>) : <div className="empty">暂无展会</div>}</div>}
         {!editor && !generation && !publication && page === 'articles' && <div className="record-list"><div className="list-heading">全部文章 <span>{shownArticles.length}</span></div>{shownArticles.length ? shownArticles.map(item => <div className="article-row" key={item.id}><button className="record" disabled={busy} onClick={() => openArticle(item.id)}><span className="record-icon article-icon"><FileText size={17}/></span><span className="record-text"><strong>{item.title}</strong><small>{exhibitions.find(e => e.id === item.exhibition_id)?.name || '未关联展会'} · 草稿</small></span></button><button type="button" className="text-button" disabled={busy} onClick={() => inspectPublication(item.id)}>发布准备</button></div>) : <div className="empty">暂无文章</div>}</div>}
+        {page === 'publish' && publication && <section className="publication-stages" aria-label="发布步骤"><h2>发布步骤</h2><ol>{publicationStages.map(stage => {
+          const events = stageEvents.filter(event => stage.keys.includes(event.step));
+          const latest = events.at(-1);
+          const allDone = stage.keys.every(key => events.filter(event => event.step === key).at(-1)?.phase === 'success');
+          const status = latest?.phase === 'error' ? '未完成' : latest?.phase === 'running' ? '进行中' : stage.keys[0] === 'submit' && latest?.message === '已取消提交' ? '已取消' : allDone ? (stage.keys[0].startsWith('body-image') || stage.keys[0].startsWith('cover-image') ? '等待页面确认' : stage.keys[0] === 'submit' ? '结果待核实' : '步骤已执行') : latest ? '部分执行' : '未执行';
+          return <li key={stage.label}><span>{stage.label}</span><small>{status}</small></li>;
+        })}</ol></section>}
+        {page === 'publish' && automationEvents.length > 0 && <section className="automation-history" aria-label="浏览器操作记录"><h2>操作记录</h2><ol>{automationEvents.slice(-12).map(event => <li key={event.id}><span className={`automation-indicator ${event.phase}`}/><div><strong>{automationStepName(event.step)}</strong><span>{event.message || automationLabels[event.phase]}</span></div><time dateTime={event.time}>{new Date(event.time).toLocaleTimeString('zh-CN', { hour12: false })}</time></li>)}</ol></section>}
         {!publication && page === 'publish' && <div className="record-list"><div className="list-heading row-heading"><span>百家号文章 <span>{shownArticles.length}</span></span><button type="button" className="text-button" disabled={busy || Boolean(preparation)} onClick={onOpenPublisher}>打开百家号</button></div>{shownArticles.length ? shownArticles.map(item => <button type="button" className="record" key={item.id} disabled={busy || Boolean(preparation && preparation.articleId !== item.id)} onClick={() => inspectPublication(item.id)}><span className="record-icon article-icon"><FileText size={17}/></span><span className="record-text"><strong>{item.title}</strong><small>{exhibitions.find(e => e.id === item.exhibition_id)?.name || '未关联展会'}</small></span><span className={`publication-list-state ${item.publication_state === 'unknown' ? 'attention' : ''}`}>{item.publication_state ? attemptLabels[item.publication_state] : '草稿'}</span><ChevronRight size={16}/></button>) : <div className="empty">暂无文章</div>}</div>}
         {!editor && page === 'images' && <><div className="list-heading">全部图片 <span>{images.length}</span></div>{images.length ? <ImageGrid images={images}/> : <div className="empty">暂无图片</div>}</>}
         {page === 'model' && <form className="editor" onSubmit={event => { event.preventDefault(); void perform(async () => { const settings = await api.model('save', { model: model.model.trim(), key: model.key }); setModel({ ...settings, key: '' }); setMessage('模型设置已保存'); }); }}><label>OpenAI 模型名称<input required value={model.model} placeholder="填写模型名称" onChange={event => setModel({ ...model, model: event.target.value })}/></label><label>API 密钥<input type="password" autoComplete="off" value={model.key} placeholder={model.configured ? '已保存，留空保持不变' : '填写 API 密钥'} onChange={event => setModel({ ...model, key: event.target.value })}/></label><p className="model-note">密钥使用系统加密保存在这台电脑。</p><div className="form-actions"><button className="button primary" disabled={busy}>保存设置</button></div></form>}
@@ -288,7 +328,7 @@ function Workspace({ onFull, onCollapse, onOpenPublisher, onOpenHistory, showSpl
   </section>;
 }
 
-function Browser({ mode, onWorkspaceOnly, onBrowserOnly, onSplit, openRequest, onOpenHandled }) {
+function Browser({ mode, onWorkspaceOnly, onBrowserOnly, onSplit, openRequest, onOpenHandled, automationEvents }) {
   const [state, setState] = useState({ tabs: [], active: null });
   const [address, setAddress] = useState('');
   const [focused, setFocused] = useState(false);
@@ -337,9 +377,11 @@ function Browser({ mode, onWorkspaceOnly, onBrowserOnly, onSplit, openRequest, o
   const openEntry = url => command('navigate', url);
   const libraryAction = async (action, value) => { try { await api.browserLibrary(action, value); await refreshLibrary(); } catch (e) { setError(e.message || '操作未完成'); } };
   const starred = bookmarks.some(item => item.url === active?.url);
+  const activity = [...automationEvents].reverse().find(event => !event.tabId || event.tabId === state.active);
   return <section className={`browser ${window.studio.platform === 'win32' ? 'windows' : ''}`}>
     <div className="tab-strip"><div className="tabs">{state.tabs.map(tab => <div className={`tab ${tab.id === state.active ? 'active' : ''}`} key={tab.id}><button type="button" className="tab-label" onClick={() => command('activate', tab.id)}><Globe2 size={14}/><span>{tab.title}</span></button><IconButton title="关闭标签页" onClick={() => command('close', tab.id)}><X size={14}/></IconButton></div>)}</div><IconButton title="新建标签页" onClick={() => command('new')}><Plus size={17}/></IconButton><span className="drag-area"/><IconButton title={mode === 'split' ? '展开浏览器' : '恢复双栏'} onClick={mode === 'split' ? onBrowserOnly : onSplit}>{mode === 'split' ? <Maximize2 size={15}/> : <LayoutPanelLeft size={16}/>}</IconButton>{mode === 'split' && <IconButton title="收起浏览器" onClick={onWorkspaceOnly}><PanelRightClose size={16}/></IconButton>}</div>
     <div className="browser-tools"><IconButton title="后退" disabled={!active?.back} onClick={() => command('back')}><ArrowLeft size={17}/></IconButton><IconButton title="前进" disabled={!active?.forward} onClick={() => command('forward')}><ArrowRight size={17}/></IconButton><IconButton title="刷新" onClick={() => command('reload')}><RefreshCw size={16}/></IconButton><form className="address" onSubmit={event => { event.preventDefault(); void openEntry(address); event.currentTarget.querySelector('input')?.blur(); }}><Search size={15}/><input value={address} placeholder="搜索或输入网址" onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} onChange={event => setAddress(event.target.value)}/></form><IconButton title={starred ? '取消收藏' : '收藏网页'} disabled={!active?.url} onClick={() => libraryAction('toggleBookmark', { url: active.url, title: active.title })}><Star size={17} fill={starred ? 'currentColor' : 'none'}/></IconButton><IconButton title="浏览记录" onClick={() => showPanel('history')}><Clock3 size={17}/></IconButton><IconButton title="收藏夹" onClick={() => showPanel('bookmarks')}><Bookmark size={17}/></IconButton><IconButton title="主页" onClick={() => openEntry('')}><Globe2 size={17}/></IconButton></div>
+    {activity && <div className={`browser-activity ${activity.phase}`} role="status"><span className={`automation-indicator ${activity.phase}`}/><strong>{automationStepName(activity.step)}</strong><span>{activity.message || automationLabels[activity.phase]}</span></div>}
     {error && <div className="browser-error" role="alert">{error}<IconButton title="关闭" onClick={() => setError('')}><X size={14}/></IconButton></div>}
     <div ref={viewport} className="browser-viewport">{panel && <div className="library"><header className="library-heading"><div><h2>{panel === 'history' ? '浏览记录' : '收藏夹'}</h2><span>{panel === 'history' ? '最近浏览的网页' : '收藏的网页'}</span></div><div>{panel === 'history' && visits.length > 0 && <button className="text-button" onClick={() => { if (window.confirm('确定清除本机浏览记录吗？')) void libraryAction('clearVisits'); }}>清除记录</button>}<IconButton title="关闭" onClick={() => showPanel(panel)}><X size={17}/></IconButton></div></header><div className="library-list">{(panel === 'history' ? visits : bookmarks).length === 0 ? <div className="empty">{panel === 'history' ? '暂无浏览记录' : '暂无收藏'}</div> : (panel === 'history' ? visits : bookmarks).map(item => <div className="library-row" key={item.id}><span className="library-icon"><Globe2 size={16}/></span><button className="library-link" onClick={() => openEntry(item.url)}><strong>{item.title || item.url}</strong><span>{item.url}</span></button><IconButton title={panel === 'history' ? '删除记录' : '移除收藏'} onClick={() => libraryAction(panel === 'history' ? 'deleteVisit' : 'deleteBookmark', item.id)}><Trash2 size={15}/></IconButton></div>)}</div></div>}</div>
   </section>;
@@ -353,6 +395,19 @@ function App() {
     } catch { return 480; }
   });
   const [openRequest, setOpenRequest] = useState(null);
+  const [automationEvents, setAutomationEvents] = useState([]);
+  const eventSequence = useRef(0);
+  useEffect(() => {
+    if (typeof api.onAutomationEvent !== 'function') return undefined;
+    return api.onAutomationEvent(event => {
+      if (!event || !['running', 'success', 'error', 'idle'].includes(event.phase)) return;
+      const item = { id: ++eventSequence.current, time: new Date().toISOString(), phase: event.phase,
+        step: typeof event.step === 'string' ? event.step.slice(0, 120) : '',
+        message: typeof event.message === 'string' ? event.message.slice(0, 300) : '',
+        tabId: typeof event.tabId === 'string' ? event.tabId : '' };
+      setAutomationEvents(current => [...current.slice(-99), item]);
+    });
+  }, []);
   const openHandled = useCallback(id => setOpenRequest(current => current?.id === id ? null : current), []);
   const shell = useRef(null);
   const drag = useRef(null);
@@ -365,9 +420,9 @@ function App() {
   function moveDrag(event) { if (drag.current !== event.pointerId || !shell.current) return; const r = shell.current.getBoundingClientRect(); setWidth(adjustWidth(event.clientX - r.left)); }
   function endDrag() { drag.current = null; }
   return <div className="app" ref={shell}>
-    <div className="workspace-wrap" style={{ display: mode === 'browser' ? 'none' : undefined, width: mode === 'workspace' ? '100%' : `min(${width}px, calc(100% - 427px))` }}><Workspace onFull={() => setMode('workspace')} onCollapse={() => setMode('browser')} onOpenPublisher={() => { setMode('split'); setOpenRequest({ id: Date.now(), url: 'https://baijiahao.baidu.com/builder/rc/edit?type=news&is_from_cms=1' }); }} onOpenHistory={() => { setMode('split'); setOpenRequest({ id: Date.now(), url: 'https://baijiahao.baidu.com/builder/rc/content' }); }} showSplit={mode === 'split'}/>{mode === 'workspace' && <button className="restore-workspace" title="恢复双栏" aria-label="恢复双栏" onClick={() => setMode('split')}><LayoutPanelLeft size={17}/></button>}</div>
+    <div className="workspace-wrap" style={{ display: mode === 'browser' ? 'none' : undefined, width: mode === 'workspace' ? '100%' : `min(${width}px, calc(100% - 427px))` }}><Workspace onFull={() => setMode('workspace')} onCollapse={() => setMode('browser')} onOpenPublisher={() => { setMode('split'); setOpenRequest({ id: Date.now(), url: 'https://baijiahao.baidu.com/builder/rc/edit?type=news&is_from_cms=1' }); }} onOpenHistory={() => { setMode('split'); setOpenRequest({ id: Date.now(), url: 'https://baijiahao.baidu.com/builder/rc/content' }); }} showSplit={mode === 'split'} automationEvents={automationEvents} clearAutomationEvents={() => setAutomationEvents([])}/>{mode === 'workspace' && <button className="restore-workspace" title="恢复双栏" aria-label="恢复双栏" onClick={() => setMode('split')}><LayoutPanelLeft size={17}/></button>}</div>
     {mode === 'split' && <div className="splitter" role="separator" aria-label="调整区域宽度" aria-orientation="vertical" tabIndex={0} onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={endDrag} onPointerCancel={endDrag} onKeyDown={event => { if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return; event.preventDefault(); setWidth(w => adjustWidth(Math.min(w, shell.current.clientWidth - 427) + (event.key === 'ArrowLeft' ? -20 : 20))); }}><span/></div>}
-    {mode !== 'workspace' && <Browser mode={mode} openRequest={openRequest} onOpenHandled={openHandled} onWorkspaceOnly={() => setMode('workspace')} onBrowserOnly={() => setMode('browser')} onSplit={() => setMode('split')}/>}
+    {mode !== 'workspace' && <Browser mode={mode} openRequest={openRequest} onOpenHandled={openHandled} onWorkspaceOnly={() => setMode('workspace')} onBrowserOnly={() => setMode('browser')} onSplit={() => setMode('split')} automationEvents={automationEvents}/>}
   </div>;
 }
 

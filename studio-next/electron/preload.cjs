@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('studio', Object.freeze({
   update: action => ipcRenderer.invoke('studio:update', action),
   agentControl: action => ipcRenderer.invoke('studio:agent-control', action),
   onUpdateState: callback => { const listener = (_event, state) => callback(state); ipcRenderer.on('studio:update-state', listener); return () => ipcRenderer.removeListener('studio:update-state', listener); },
+  onAutomationEvent: callback => { const listener = (_event, state) => callback(state); ipcRenderer.on('studio:automation-event', listener); return () => ipcRenderer.removeListener('studio:automation-event', listener); },
   browser: (action, value) => ipcRenderer.invoke('browser:command', action, value),
   browserLibrary: (action, value) => ipcRenderer.invoke('browser:library', action, value),
   browserPanel: visible => ipcRenderer.invoke('browser:panel', visible),
