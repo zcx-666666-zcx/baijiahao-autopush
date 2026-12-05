@@ -6,7 +6,7 @@ const YAML = require('yaml');
 
 const FEED = 'https://zhanhui.cloud/baijiahao/studio-updates/';
 
-function createUpdater({ app, autoUpdater, publish }) {
+function createUpdater({ app, autoUpdater, publish, assertCanInstall }) {
   let state = { phase: 'idle', version: app.getVersion(), message: '' };
   let busy = false;
   let ready = false;
@@ -34,13 +34,25 @@ function createUpdater({ app, autoUpdater, publish }) {
     validateConfiguration();
     busy = true;
     try {
-      if (action === 'check') { ready = false; set({ phase: 'checking', message: '', progress: 0 }); await autoUpdater.checkForUpdates(); }
+      if (action === 'check' || action === 'apply') {
+        ready = false;
+        set({ phase: 'checking', message: '', progress: 0 });
+        await autoUpdater.checkForUpdates();
+        if (action === 'apply' && state.phase === 'available') {
+          set({ phase: 'downloading', progress: 0, message: '' });
+          await autoUpdater.downloadUpdate();
+          if (!ready || state.phase !== 'downloaded') throw new Error('更新下载结果无法确认');
+          assertCanInstall();
+          autoUpdater.quitAndInstall(false, true);
+        }
+      }
       else if (action === 'download') {
         if (state.phase !== 'available') throw new Error('请先检查新版本');
         set({ phase: 'downloading', progress: 0, message: '' }); await autoUpdater.downloadUpdate();
       } else throw new Error('操作不可用');
       return state;
     } catch (error) {
+      if (ready && state.phase === 'downloaded') throw error;
       ready = false;
       set({ phase: 'error', message: error.message === '请先检查新版本' ? error.message : '更新失败，请检查网络或稍后重试' });
       throw error;
@@ -50,9 +62,11 @@ function createUpdater({ app, autoUpdater, publish }) {
     state: () => state,
     check: () => run('check'),
     download: () => run('download'),
+    apply: () => run('apply'),
     install() {
       validateConfiguration();
       if (busy || !ready || state.phase !== 'downloaded') throw new Error('请先下载并验证更新');
+      assertCanInstall();
       autoUpdater.quitAndInstall(false, true);
     }
   };

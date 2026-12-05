@@ -616,9 +616,16 @@ app.whenReady().then(async () => {
     if (!trusted(event) || !['settings', 'save', 'generate'].includes(action)) throw new Error('操作不可用');
     return generation[action](payload);
   });
-  const updates = createUpdater({ app, autoUpdater, publish: value => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('studio:update-state', value); } });
+  const updates = createUpdater({
+    app, autoUpdater,
+    publish: value => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('studio:update-state', value); },
+    assertCanInstall: () => {
+      if (workStatus.unsaved) throw new Error('请先保存或关闭正在编辑的内容，再安装更新');
+      if (workStatus.busy || preparation || preparationBusy || preparingText || selectingImage || openingImage || resolvingHistory || pending.size) throw new Error('操作正在进行，请完成后再安装更新');
+    }
+  });
   ipcMain.handle('studio:update', (event, action) => {
-    if (!trusted(event) || !['state', 'check', 'download', 'install'].includes(action)) throw new Error('操作不可用');
+    if (!trusted(event) || !['state', 'check', 'download', 'apply', 'install'].includes(action)) throw new Error('操作不可用');
     return updates[action]();
   });
   ipcMain.handle('studio:agent-control', async (event, action) => {
